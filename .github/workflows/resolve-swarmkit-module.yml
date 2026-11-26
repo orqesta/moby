@@ -1,0 +1,48 @@
+name: Resolve SwarmKit module
+on:
+  push:
+    branches:
+      - integration/swarmkit-go-modules
+    paths:
+      - .github/workflows/resolve-swarmkit-module.yml
+
+permissions:
+  contents: read
+
+env:
+  GOWORK: "off"
+  GOTOOLCHAIN: local
+  GOPROXY: https://proxy.golang.org
+  GOSUMDB: sum.golang.org
+  GOPRIVATE: ""
+  GONOPROXY: none
+  GONOSUMDB: none
+  GOINSECURE: ""
+
+jobs:
+  resolve:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Resolve the merged SwarmKit revision
+        run: |
+          set -euo pipefail
+          version=$(go list -mod=mod -m -f '{{.Version}}' github.com/orqesta/swarmkit/v2@e2b7a9e28488f5a69ba462ec72ebe47b75bb53b8)
+          test -n "$version"
+          go mod edit "-replace=github.com/moby/swarmkit/v2=github.com/orqesta/swarmkit/v2@$version"
+          go mod tidy
+          go mod download
+          go mod verify
+          go mod tidy -diff
+          echo 'BEGIN_GO_MODULE_DIFF'
+          git --no-pager diff --no-color -- go.mod go.sum
+          echo 'END_GO_MODULE_DIFF'
+      - name: Compile SwarmKit consumers
+        env:
+          GOFLAGS: -mod=readonly
+        run: go test -run '^$' ./daemon/cluster/...
