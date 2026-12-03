@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     container:
-      image: golang:1.27.4-trixie
+      image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
     env:
       GOWORK: "off"
       GOFLAGS: -mod=readonly
@@ -27,8 +27,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test -z "$(git ls-files -- ':(glob)**/vendor/**' ':(glob)**/go.work' ':(glob)**/go.work.sum')"
-          for module in . api api/scripts/swagger-spec client man; do
+          for module in . api api/scripts/swagger-spec client man tools/*; do
             git ls-files --error-unmatch "$module/go.mod" "$module/go.sum" >/dev/null
             go -C "$module" mod tidy -diff
             go -C "$module" mod download

@@ -1,16 +1,22 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 ARG GO_VERSION=1.27.4
 ARG BASE_DEBIAN_DISTRO=trixie
 
 # The official compiler and standard schemas exist only in the generation build.
-FROM golang:${GO_VERSION}-${BASE_DEBIAN_DISTRO} AS base
+FROM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS base
 ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
     GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
     GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
 COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian-trixie.sources
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    protobuf-compiler=3.21.12-11+deb13u1 \
+    libprotobuf-dev=3.21.12-11+deb13u1 \
+    libprotobuf32t64=3.21.12-11+deb13u1 \
+    libprotobuf-lite32t64=3.21.12-11+deb13u1 \
+    libprotoc32t64=3.21.12-11+deb13u1 \
+    zlib1g-dev=1:1.3.dfsg+really1.3.1-1+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /usr/src/moby
 

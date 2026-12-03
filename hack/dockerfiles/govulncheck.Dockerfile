@@ -1,21 +1,22 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 ARG GO_VERSION=1.27.4
 
-# GOVULNCHECK_VERSION sets the version of govulncheck to install.
-# renovate: datasource=github-tags depName=golang/vuln
-ARG GOVULNCHECK_VERSION=v1.9.0
 ARG FORMAT=text
 
-FROM golang:${GO_VERSION}-alpine AS base
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS base
+ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
+    GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+    GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
 WORKDIR /usr/src/moby
 RUN apk add --no-cache jq moreutils
-ARG GOVULNCHECK_VERSION
-ADD https://github.com/golang/vuln.git?ref=${GOVULNCHECK_VERSION}&keep-git-dir=1 /go/src/golang.org/x/vuln
+COPY tools/govulncheck/go.mod tools/govulncheck/go.sum /tmp/govulncheck/
 RUN --mount=type=cache,target=/root/.cache \
     --mount=type=cache,target=/go/pkg/mod \
-    cd /go/src/golang.org/x/vuln && \
-    go install ./cmd/govulncheck
+    cd /tmp/govulncheck && \
+    go mod download && go mod verify && \
+    go build -mod=readonly -o /go/bin/govulncheck golang.org/x/vuln/cmd/govulncheck && \
+    rm -rf /tmp/govulncheck
 
 FROM base AS run
 ARG FORMAT

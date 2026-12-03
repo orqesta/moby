@@ -1,59 +1,20 @@
-# Temporary, read-only lockfile discovery for PR #1. Remove after committing verified manifests.
-name: Resolve Moby build inputs
+# Temporary resolution of remaining immutable inputs. Remove before merging.
+name: Resolve remaining Moby build inputs
 on:
   pull_request:
     branches: [master]
 permissions:
   contents: read
 jobs:
-  resolve-tools:
+  resolve-compose:
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: delve
-            package: github.com/go-delve/delve/cmd/dlv
-            version: v1.26.3
-          - name: lint
-            package: github.com/golangci/golangci-lint/v2/cmd/golangci-lint
-            version: v2.14.0
-          - name: gotestsum
-            package: gotest.tools/gotestsum
-            version: v1.13.0
-          - name: shfmt
-            package: mvdan.cc/sh/v3/cmd/shfmt
-            version: v3.14.1
-          - name: gopls
-            package: golang.org/x/tools/gopls
-            version: latest
-          - name: govulncheck
-            package: golang.org/x/vuln/cmd/govulncheck
-            version: v1.9.0
-          - name: winres
-            package: github.com/tc-hib/go-winres
-            version: v0.3.3
-          - name: swagger
-            package: github.com/go-swagger/go-swagger/cmd/swagger
-            version: v0.36.6
-          - name: rootlesskit
-            package: github.com/rootless-containers/rootlesskit/v3/cmd/rootlesskit
-            version: v3.3.0
-          - name: cli
-            package: github.com/docker/cli/cmd/docker
-            version: v29.9.3+incompatible
-          - name: cli-integration
-            package: github.com/docker/cli/cmd/docker
-            version: v25.0.5+incompatible
-          - name: runc
-            package: github.com/opencontainers/runc
-            version: v1.5.3
-          - name: containerd
-            package: github.com/containerd/containerd/v2/cmd/containerd
-            version: v2.4.2
+    steps:
+      - name: Resolve the existing Compose tag
+        run: docker buildx imagetools inspect docker/compose-bin:v5.7.1
+  resolve-runtime:
+    runs-on: ubuntu-26.04
     container:
-      image: golang:1.27.4-trixie
+      image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
     env:
       GOWORK: "off"
       GOTOOLCHAIN: local
@@ -63,19 +24,16 @@ jobs:
       GONOPROXY: none
       GONOSUMDB: none
       GOINSECURE: ""
-      TOOL_NAME: ${{ matrix.name }}
-      TOOL_PACKAGE: ${{ matrix.package }}
-      TOOL_VERSION: ${{ matrix.version }}
     steps:
-      - name: Resolve and verify native Go tool module
+      - name: Resolve all containerd commands as one native Go module
         shell: bash
         run: |
           set -euo pipefail
-          workdir=$(mktemp -d)
-          trap 'rm -rf -- "$workdir"' EXIT
-          cd "$workdir"
-          go mod init "github.com/moby/moby/v2/tools/$TOOL_NAME"
-          go get -tool "$TOOL_PACKAGE@$TOOL_VERSION"
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          cd "$tmp"
+          go mod init github.com/moby/moby/v2/tools/containerd
+          go get -tool github.com/containerd/containerd/v2/cmd/containerd@v2.4.2 github.com/containerd/containerd/v2/cmd/ctr@v2.4.2 github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2@v2.4.2
           go mod tidy
           go mod download
           go mod verify
@@ -86,42 +44,3 @@ jobs:
           echo '--- BEGIN GO.SUM ---'
           cat go.sum
           echo '--- END GO.SUM ---'
-  resolve-images:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        image:
-          - golang:1.27.4-trixie
-          - golang:1.27.4-alpine
-          - docker/dockerfile:1
-          - tonistiigi/xx:1.10.0
-          - busybox:latest
-          - distribution/distribution:3.1.2
-          - debian:trixie
-          - docker/buildx-bin:0.39.0
-          - docker/compose-bin:5.7.1
-          - docker:dind
-          - moby/buildkit:latest
-          - mcr.microsoft.com/windows/servercore:ltsc2022
-    steps:
-      - name: Read immutable image manifest
-        env:
-          IMAGE: ${{ matrix.image }}
-        run: docker buildx imagetools inspect "$IMAGE"
-  resolve-protobuf:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    container:
-      image: golang:1.27.4-trixie
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Resolve signed snapshot package versions
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
-          cp build/debian-trixie.sources /etc/apt/sources.list.d/debian-trixie.sources
-          apt-get update
-          apt-get install --no-install-recommends --simulate protobuf-compiler libprotobuf-dev

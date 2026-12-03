@@ -163,12 +163,6 @@ SHELL ["powershell", "-Command", "$ErrorActionPreference = 'Stop'; $ProgressPref
 
 ARG GO_VERSION=1.27.4
 
-# GOTESTSUM_VERSION is the version of gotest.tools/gotestsum to install.
-ARG GOTESTSUM_VERSION=v1.13.0
-
-# GOWINRES_VERSION is the version of go-winres to install.
-ARG GOWINRES_VERSION=v0.3.3
-
 # CONTAINERD_VERSION is the version of containerd to use for CI.
 ARG CONTAINERD_VERSION=v2.4.2
 
@@ -182,8 +176,12 @@ ENV GO_VERSION=${GO_VERSION} `
     GOPATH=C:\gopath `
     GOTOOLCHAIN=local `
     FROM_DOCKERFILE=1 `
-    GOTESTSUM_VERSION=${GOTESTSUM_VERSION} `
-    GOWINRES_VERSION=${GOWINRES_VERSION}
+    GOWORK=off `
+    GOFLAGS=-mod=readonly `
+    GOPROXY=https://proxy.golang.org `
+    GOSUMDB=sum.golang.org `
+    GONOPROXY=none `
+    GONOSUMDB=none
 
 RUN `
   Function Test-Nano() { `
@@ -273,33 +271,20 @@ RUN `
   Write-Host INFO: Configuring git core.autocrlf...; `
   C:\git\cmd\git config --global core.autocrlf true;
 
+COPY tools/gotestsum/go.mod tools/gotestsum/go.sum C:/moby-tools/gotestsum/
+COPY tools/winres/go.mod tools/winres/go.sum C:/moby-tools/winres/
 RUN `
-  Function Install-GoTestSum() { `
-    $tmpGobin = "${Env:GOBIN_TMP}"; `
-    $Env:GOBIN = """${Env:GOPATH}`\bin"""; `
-    Write-Host "INFO: Installing gotestsum version $Env:GOTESTSUM_VERSION in $Env:GOBIN"; `
-    &go install "gotest.tools/gotestsum@${Env:GOTESTSUM_VERSION}"; `
-    $Env:GOBIN = "${tmpGobin}"; `
-    if ($LASTEXITCODE -ne 0) {  `
-      Throw '"gotestsum install failed..."'; `
-    } `
-  } `
-  `
-  Install-GoTestSum
-
-RUN `
-  Function Install-GoWinres() { `
-    $tmpGobin = "${Env:GOBIN_TMP}"; `
-    $Env:GOBIN = """${Env:GOPATH}`\bin"""; `
-    Write-Host "INFO: Installing go-winres version $Env:GOWINRES_VERSION in $Env:GOBIN"; `
-    &go install "github.com/tc-hib/go-winres@${Env:GOWINRES_VERSION}"; `
-    $Env:GOBIN = "${tmpGobin}"; `
-    if ($LASTEXITCODE -ne 0) {  `
-      Throw '"go-winres install failed..."'; `
-    } `
-  } `
-  `
-  Install-GoWinres
+  $tools = @{ 'gotestsum' = 'gotest.tools/gotestsum'; 'winres' = 'github.com/tc-hib/go-winres' }; `
+  foreach ($tool in $tools.Keys) { `
+    Push-Location "C:/moby-tools/$tool"; `
+    &go mod download; if ($LASTEXITCODE -ne 0) { throw 'module download failed' }; `
+    &go mod verify; if ($LASTEXITCODE -ne 0) { throw 'module verify failed' }; `
+    $binary = if ($tool -eq 'winres') { 'go-winres' } else { 'gotestsum' }; `
+    &go build -mod=readonly -o "C:/gopath/bin/$binary.exe" $tools[$tool]; `
+    if ($LASTEXITCODE -ne 0) { throw 'tool build failed' }; `
+    Pop-Location; `
+  }; `
+  Remove-Item -Recurse -Force C:/moby-tools
 
 # Make PowerShell the default entrypoint
 ENTRYPOINT ["powershell.exe"]
