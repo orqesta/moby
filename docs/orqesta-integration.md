@@ -4,7 +4,7 @@ This document describes how the Orqesta fork of Moby is currently assembled. It 
 
 ## Dependency resolution
 
-The root Moby module and its `api`, `client` and `man` modules use their own `go.mod` and `go.sum` files. Dependencies are resolved by the Go toolchain using those module definitions and checksum verification. No dependency `vendor/` tree is tracked in this fork.
+The root Moby module and its `api`, `client`, `man` and `api/scripts/swagger-spec` modules use their own `go.mod` and `go.sum` files. Dependencies are resolved by the Go toolchain using those module definitions and checksum verification. No dependency `vendor/` tree is tracked in this fork.
 
 From the root module:
 
@@ -29,7 +29,7 @@ This preserves Moby's existing SwarmKit import path while selecting a specific, 
 
 The Protobuf schemas are contracts. Generated `.pb.go` files are checked into the repository and ordinary builds consume them without invoking generators.
 
-The current base branch retains the existing `protoc`-based regeneration procedure. Replacement of that procedure by Go-managed tooling is being reviewed independently in [the Protobuf integration PR](https://github.com/orqesta/moby/pull/1); it is not part of the verified mainline architecture yet.
+The official `protoc` compiler is provisioned in the isolated generation build from a dated, signed Debian Snapshot archive. Go generators are built from the root module and its committed checksums. `make generate-files` exports only the distributed generated sources and seccomp profile and removes its temporary export directory on exit. Generation output must pass validation before this change is accepted.
 
 ## Validation boundary
 

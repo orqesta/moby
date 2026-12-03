@@ -2,21 +2,16 @@
 
 ARG GO_VERSION=1.27.4
 ARG BASE_DEBIAN_DISTRO=trixie
-ARG PROTOC_VERSION=3.11.4
 
-# protoc is dynamically linked to glibc so can't use alpine base
+# The official compiler and standard schemas exist only in the generation build.
 FROM golang:${GO_VERSION}-${BASE_DEBIAN_DISTRO} AS base
-RUN apt-get update && apt-get --no-install-recommends install -y git unzip
-ARG PROTOC_VERSION
-ARG TARGETOS
-ARG TARGETARCH
-ENV GOTOOLCHAIN=local
-RUN <<EOT
-  set -e
-  arch=$(echo $TARGETARCH | sed -e s/amd64/x86_64/ -e s/arm64/aarch_64/)
-  wget -q https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-${TARGETOS}-${arch}.zip
-  unzip protoc-${PROTOC_VERSION}-${TARGETOS}-${arch}.zip -d /usr/local
-EOT
+ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
+    GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+    GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian-trixie.sources
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /usr/src/moby
 
 FROM base AS src
@@ -35,7 +30,9 @@ FROM base AS tools
 RUN --mount=from=src,source=/out,target=.,rw \
     --mount=type=cache,target=/root/.cache/go-build <<EOT
   set -ex
-  # install all tools defined in go.mod
+  go mod download
+  go mod verify
+  # Install only the tools declared in the root Go module.
   go install -v tool
   go build -v \
     -o /usr/bin/pluginrpc-gen \
@@ -45,12 +42,15 @@ EOT
 FROM tools AS generated
 RUN --mount=from=src,source=/out,target=.,rw <<EOT
   set -ex
-  go mod download github.com/gogo/protobuf
+  go mod download
+  go mod verify
   export GOGO_PROTOBUF_DIR="$(go list -m -f '{{.Dir}}' github.com/gogo/protobuf)"
   test -f "$GOGO_PROTOBUF_DIR/gogoproto/gogo.proto"
   go generate -v ./...
   mkdir /out
-  git ls-files -m --others -- 'profiles/seccomp/default.json' '**/*.pb.go' | tar -cf - --files-from - | tar -C /out -xf -
+  git ls-files -m --others --exclude-standard -z -- 'profiles/seccomp/default.json' '**/*.pb.go' > /tmp/generated-files
+  tar --null -T /tmp/generated-files -cf /tmp/generated.tar
+  tar -C /out -xf /tmp/generated.tar
 EOT
 
 FROM scratch AS update

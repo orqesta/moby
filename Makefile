@@ -1,3 +1,5 @@
+SHELL := /bin/bash
+
 DOCKER ?= docker
 BUILDX ?= $(DOCKER) buildx
 
@@ -269,16 +271,14 @@ swagger-docs: ## preview the API documentation
 
 .PHONY: generate-files
 generate-files:
-	$(eval $@_TMP_OUT := $(shell mktemp -d -t moby-output.XXXXXXXXXX))
-	@if [ -z "$($@_TMP_OUT)" ]; then \
-		echo "Temp dir is not set"; \
-		exit 1; \
-	fi
-	$(BUILD_CMD) --target "update" \
-		--output "type=local,dest=$($@_TMP_OUT)" \
-		--file "./hack/dockerfiles/generate-files.Dockerfile" .
-	cp -R "$($@_TMP_OUT)"/. .
-	rm -rf "$($@_TMP_OUT)"/*
+	@set -eu; \
+		tmp=$$(mktemp -d /tmp/moby-output.XXXXXXXXXX); \
+		trap 'rm -rf -- "$$tmp"' EXIT; \
+		trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP; \
+		$(BUILD_CMD) --target update \
+			--output "type=local,dest=$$tmp" \
+			--file ./hack/dockerfiles/generate-files.Dockerfile .; \
+		cp -R "$$tmp"/. .
 
 .PHONY: validate-bind-dir
 validate-bind-dir:

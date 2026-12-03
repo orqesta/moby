@@ -1,0 +1,37 @@
+name: Orqesta module validation
+on:
+  pull_request:
+  push:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  module-validate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    container:
+      image: golang:1.27.4-trixie
+    env:
+      GOWORK: "off"
+      GOFLAGS: -mod=readonly
+      GOTOOLCHAIN: local
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOPRIVATE: ""
+      GONOPROXY: none
+      GONOSUMDB: none
+      GOINSECURE: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Verify committed Go module manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git ls-files -- ':(glob)**/vendor/**' ':(glob)**/go.work' ':(glob)**/go.work.sum')"
+          for module in . api api/scripts/swagger-spec client man; do
+            git ls-files --error-unmatch "$module/go.mod" "$module/go.sum" >/dev/null
+            go -C "$module" mod tidy -diff
+            go -C "$module" mod download
+            go -C "$module" mod verify
+          done
+          git diff --exit-code HEAD -- ':(glob)**/go.mod' ':(glob)**/go.sum'
