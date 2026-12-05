@@ -6,6 +6,8 @@ This document describes how the Orqesta fork of Moby is currently assembled. It 
 
 The root Moby module and its `api`, `client`, `man` and `api/scripts/swagger-spec` modules use their own `go.mod` and `go.sum` files. Dependencies are resolved by the Go toolchain using those module definitions and checksum verification. No dependency `vendor/` tree is tracked in this fork.
 
+Go build tools use independent checked-in Go module manifests and checksum files. Docker CLI is consumed as an official release executable, not rebuilt as a dependency module: its upstream releases intentionally do not publish a standard `go.mod`. The development and legacy integration CLI releases are selected explicitly and no download/build fallback is retained.
+
 From the root module:
 
 ```sh

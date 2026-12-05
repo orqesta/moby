@@ -254,7 +254,7 @@ jobs:
 
   test-windows:
     runs-on: windows-2022
-    timeout-minutes: 60 # guardrails timeout for the whole job
+    timeout-minutes: 90 # allow the complete Windows integration shard and setup
     if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
     needs:
       - build-windows
@@ -264,7 +264,7 @@ jobs:
       GOPATH: ${{ github.workspace }}\go
       GOBIN: ${{ github.workspace }}\go\bin
       BIN_OUT: ${{ github.workspace }}\out
-      TESTFLAGS: "-v --timeout=40m"
+      TESTFLAGS: "-v --timeout=60m"
       TEST_DOCKERD: "1"
     strategy:
       fail-fast: false

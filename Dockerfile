@@ -7,12 +7,11 @@ ARG GOLANG_IMAGE="golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9
 # XX_VERSION specifies the version of the xx utility to use.
 # It must be a valid tag in the docker.io/tonistiigi/xx image repository.
 
-# CLI versions are declared in tools/cli and tools/cli-integration.
+# CLI versions are fixed in the release image stages below.
 
 # BUILDX_VERSION is the version of buildx to install in the dev container.
 
 # COMPOSE_VERSION is the version of compose to install in the dev container.
-ARG COMPOSE_VERSION=v5.7.1
 
 ARG SYSTEMD="false"
 ARG FIREWALLD="false"
@@ -241,32 +240,18 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build -mod=readonly -o /build/gopls golang.org/x/tools/gopls
 EOT
 
+# Docker CLI is an external executable, not a Go module: upstream intentionally
+# ships vendor.mod instead of go.mod. Consume its official release image.
+FROM docker:29.9.3-cli AS dockercli-release
+FROM docker:25.0.5-cli AS dockercli-integration-release
+
 FROM base AS dockercli
-WORKDIR /usr/src/moby-tool
-COPY tools/cli/go.mod tools/cli/go.sum ./
-ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod <<EOT
-  set -ex
-  go mod download
-  go mod verify
-  CGO_ENABLED=0 xx-go build -mod=readonly -o /build/docker github.com/docker/cli/cmd/docker
-  xx-verify /build/docker
-  /build/docker --version
-  /build/docker completion bash >/completion.bash
-EOT
+COPY --from=dockercli-release /usr/local/bin/docker /build/docker
+RUN /build/docker --version && /build/docker completion bash > /completion.bash
+
 FROM base AS dockercli-integration
-WORKDIR /usr/src/moby-tool
-COPY tools/cli-integration/go.mod tools/cli-integration/go.sum ./
-ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod <<EOT
-  set -ex
-  go mod download
-  go mod verify
-  CGO_ENABLED=0 xx-go build -mod=readonly -o /build/docker github.com/docker/cli/cmd/docker
-  xx-verify /build/docker
-EOT
+COPY --from=dockercli-integration-release /usr/local/bin/docker /build/docker
+RUN /build/docker --version
 
 FROM base AS runc-src
 WORKDIR /usr/src/runc
@@ -439,7 +424,7 @@ FROM containerutil-build AS containerutil-windows-amd64
 FROM containerutil-windows-${TARGETARCH} AS containerutil-windows
 FROM containerutil-${TARGETOS} AS containerutil
 FROM docker/buildx-bin:0.39.0@sha256:aa2eb88bded47a9ea6f6eb88eb2db525ac55c3fa10b7e0d683035d5e4acc2050 AS buildx
-FROM docker/compose-bin:${COMPOSE_VERSION} AS compose
+FROM docker/compose-bin:v5.7.1@sha256:6a6704a7ccbc45eb4cc7e5b71dba685e9bc23705c580430f15034b2b5e46ec2b AS compose
 
 FROM base AS dev-systemd-false
 COPY --link --from=frozen-images /build/ /docker-frozen-images

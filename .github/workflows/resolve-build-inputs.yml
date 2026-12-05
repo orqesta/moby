@@ -1,46 +1,21 @@
-# Temporary resolution of remaining immutable inputs. Remove before merging.
-name: Resolve remaining Moby build inputs
+# Temporary digest discovery. Remove once the official CLI image references are pinned.
+name: Resolve official Docker CLI images
 on:
   pull_request:
     branches: [master]
 permissions:
   contents: read
 jobs:
-  resolve-compose:
+  resolve-cli:
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - docker:29.9.3-cli
+          - docker:25.0.5-cli
     steps:
-      - name: Resolve the existing Compose tag
-        run: docker buildx imagetools inspect docker/compose-bin:v5.7.1
-  resolve-runtime:
-    runs-on: ubuntu-26.04
-    container:
-      image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
-    env:
-      GOWORK: "off"
-      GOTOOLCHAIN: local
-      GOPROXY: https://proxy.golang.org
-      GOSUMDB: sum.golang.org
-      GOPRIVATE: ""
-      GONOPROXY: none
-      GONOSUMDB: none
-      GOINSECURE: ""
-    steps:
-      - name: Resolve all containerd commands as one native Go module
-        shell: bash
-        run: |
-          set -euo pipefail
-          tmp=$(mktemp -d)
-          trap 'rm -rf -- "$tmp"' EXIT
-          cd "$tmp"
-          go mod init github.com/moby/moby/v2/tools/containerd
-          go get -tool github.com/containerd/containerd/v2/cmd/containerd@v2.4.2 github.com/containerd/containerd/v2/cmd/ctr@v2.4.2 github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2@v2.4.2
-          go mod tidy
-          go mod download
-          go mod verify
-          go mod tidy -diff
-          echo '--- BEGIN GO.MOD ---'
-          cat go.mod
-          echo '--- END GO.MOD ---'
-          echo '--- BEGIN GO.SUM ---'
-          cat go.sum
-          echo '--- END GO.SUM ---'
+      - name: Read official image manifest
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker buildx imagetools inspect "$IMAGE"
