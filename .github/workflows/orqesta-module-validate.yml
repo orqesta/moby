@@ -1,0 +1,56 @@
+name: Orqesta module validation
+on:
+  pull_request:
+  push:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  module-validate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - "."
+          - "api"
+          - "api/scripts/swagger-spec"
+          - "client"
+          - "man"
+          - "tools/delve"
+          - "tools/gopls"
+          - "tools/gotestsum"
+          - "tools/govulncheck"
+          - "tools/lint"
+          - "tools/rootlesskit"
+          - "tools/shfmt"
+          - "tools/swagger"
+          - "tools/winres"
+    container:
+      image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+    env:
+      MODULE: ${{ matrix.module }}
+      GOWORK: "off"
+      GOFLAGS: -mod=readonly
+      GOTOOLCHAIN: local
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOPRIVATE: ""
+      GONOPROXY: none
+      GONOSUMDB: none
+      GOINSECURE: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Verify committed Go module manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test -z "$(git ls-files -- ':(glob)**/vendor/**' ':(glob)**/go.work' ':(glob)**/go.work.sum')"
+          echo "Validating module: $MODULE"
+          git ls-files --error-unmatch "$MODULE/go.mod" "$MODULE/go.sum" >/dev/null
+          go -C "$MODULE" mod tidy -diff
+          go -C "$MODULE" mod download
+          go -C "$MODULE" mod verify
+          git diff --exit-code HEAD -- ':(glob)**/go.mod' ':(glob)**/go.sum'

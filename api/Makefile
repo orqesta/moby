@@ -20,7 +20,6 @@ DOCKER_RUN := $(DOCKER_FLAGS) "$(DOCKER_IMAGE)"
 DOCKER_CONTAINER_NAME := $(if $(CONTAINER_NAME),--name $(CONTAINER_NAME),)
 
 DOCKER_BUILD_ARGS += --build-arg=GO_VERSION
-DOCKER_BUILD_ARGS += --build-arg=SWAGGER_VERSION
 
 BUILD_CMD := $(BUILDX) build
 
@@ -35,7 +34,7 @@ build:
 		--load \
 		-t "$(DOCKER_IMAGE)" \
 		-f Dockerfile \
-		.
+		..
 
 .PHONY: swagger-gen
 swagger-gen: build ## generate swagger.yaml and API types

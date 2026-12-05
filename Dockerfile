@@ -1,27 +1,17 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 ARG GO_VERSION=1.27.4
 ARG BASE_DEBIAN_DISTRO=trixie
-ARG GOLANG_IMAGE="golang:${GO_VERSION}-${BASE_DEBIAN_DISTRO}"
+ARG GOLANG_IMAGE="golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28"
 
 # XX_VERSION specifies the version of the xx utility to use.
 # It must be a valid tag in the docker.io/tonistiigi/xx image repository.
-ARG XX_VERSION=1.10.0
 
-# DOCKERCLI_VERSION is the version of the CLI to install in the dev-container.
-# renovate: datasource=github-tags depName=docker/cli versioning=semver
-ARG DOCKERCLI_VERSION=v29.9.3
-ARG DOCKERCLI_REPOSITORY="https://github.com/docker/cli.git"
-
-# cli version used for integration-cli tests
-ARG DOCKERCLI_INTEGRATION_REPOSITORY="https://github.com/docker/cli.git"
-ARG DOCKERCLI_INTEGRATION_VERSION=v25.0.5
+# CLI versions are fixed in the release image stages below.
 
 # BUILDX_VERSION is the version of buildx to install in the dev container.
-ARG BUILDX_VERSION=0.39.0
 
 # COMPOSE_VERSION is the version of compose to install in the dev container.
-ARG COMPOSE_VERSION=v5.7.1
 
 ARG SYSTEMD="false"
 ARG FIREWALLD="false"
@@ -29,7 +19,6 @@ ARG DOCKER_STATIC=1
 
 # REGISTRY_VERSION is the version of the registry to use for integration tests.
 # It must be a valid tag in the docker.io/library/registry image repository.
-ARG REGISTRY_VERSION=3.1.2
 
 # delve is currently only supported on linux/amd64, linux/arm64, and linux/ppc64le;
 # https://github.com/go-delve/delve/blob/v1.26.0/pkg/proc/native/support_sentinel.go#L1
@@ -44,11 +33,11 @@ ARG DELVE_SUPPORTED=${DELVE_SUPPORTED:+"unsupported"}
 ARG DELVE_SUPPORTED=${DELVE_SUPPORTED:-"supported"}
 
 # cross compilation helper
-FROM --platform=$BUILDPLATFORM tonistiigi/xx:${XX_VERSION} AS xx
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
 
 # dummy stage to make sure the image is built for deps that don't support some
 # architectures
-FROM --platform=$BUILDPLATFORM busybox AS build-dummy
+FROM --platform=$BUILDPLATFORM busybox@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 AS build-dummy
 RUN mkdir -p /build
 FROM scratch AS binary-dummy
 COPY --from=build-dummy /build /build
@@ -63,7 +52,9 @@ COPY --from=xx / /
 RUN go telemetry off && [ "$(go telemetry)" = "off" ] || { echo "Failed to disable Go telemetry"; exit 1; }
 RUN echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
 RUN apt-get update && apt-get install --no-install-recommends -y file
-ENV GOTOOLCHAIN=local
+ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
+    GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+    GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
 
 FROM base AS criu
 ADD --chmod=0644 https://download.opensuse.org/repositories/devel:/tools:/criu/Debian_11/Release.key /etc/apt/trusted.gpg.d/criu.gpg.asc
@@ -76,13 +67,13 @@ RUN --mount=type=cache,sharing=locked,id=moby-criu-aptlib,target=/var/lib/apt \
         && /build/criu --version
 
 # registry
-FROM distribution/distribution:${REGISTRY_VERSION} AS registry
+FROM distribution/distribution:3.1.2@sha256:d106962e6fe3fa69c178cec77eeeee5edb626b8df6535b7bd6b95e658a0a5ca9 AS registry
 RUN mkdir /build && mv /bin/registry /build/registry
 
 # frozen-images
 # See also frozenImages in "testutil/environment/protect.go" (which needs to
 # be updated when adding images to this list)
-FROM debian:${BASE_DEBIAN_DISTRO} AS frozen-images
+FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS frozen-images
 RUN --mount=type=cache,sharing=locked,id=moby-frozen-images-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-frozen-images-aptcache,target=/var/cache/apt \
        apt-get update && apt-get install -y --no-install-recommends \
@@ -103,23 +94,16 @@ RUN /download-frozen-image-v2.sh /build \
         hello-world:arm64@sha256:963612c5503f3f1674f315c67089dee577d8cc6afc18565e0b4183ae355fb343
 
 # delve
-FROM base AS delve-src
-WORKDIR /usr/src/delve
-# DELVE_VERSION specifies the version of the Delve debugger binary
-# from the https://github.com/go-delve/delve repository.
-# It can be used to run Docker with a possibility of
-# attaching debugger to it.
-ARG DELVE_VERSION=v1.26.3
-ADD https://github.com/go-delve/delve.git?ref=${DELVE_VERSION}&keep-git-dir=1 .
-
 FROM base AS delve-supported
-WORKDIR /usr/src/delve
+WORKDIR /usr/src/moby-tool
+COPY tools/delve/go.mod tools/delve/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=from=delve-src,src=/usr/src/delve,rw \
-    --mount=type=cache,target=/root/.cache/go-build,id=delve-build-$TARGETPLATFORM \
+RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
-  xx-go build -o /build/dlv ./cmd/dlv
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -o /build/dlv github.com/go-delve/delve/cmd/dlv
   xx-verify /build/dlv
 EOT
 
@@ -127,16 +111,16 @@ FROM binary-dummy AS delve-unsupported
 FROM delve-${DELVE_SUPPORTED} AS delve
 
 FROM base AS gowinres
-# GOWINRES_VERSION defines go-winres tool version
-ARG GOWINRES_VERSION=v0.3.1
-ADD https://github.com/tc-hib/go-winres.git?ref=${GOWINRES_VERSION}&keep-git-dir=1 /go/src/github.com/tc-hib/go-winres
+WORKDIR /usr/src/moby-tool
+COPY tools/winres/go.mod tools/winres/go.sum ./
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-        cd /go/src/github.com/tc-hib/go-winres && \
-        GOBIN=/build CGO_ENABLED=0 go install . \
-     && /build/go-winres --help
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 go build -mod=readonly -o /build/go-winres github.com/tc-hib/go-winres
+EOT
 
-# containerd
 FROM base AS containerd-src
 WORKDIR /usr/src/containerd
 # CONTAINERD_VERSION is the version of containerd to use for CI and static binaries.
@@ -216,66 +200,59 @@ COPY --from=runhcs-build /build/ /build/
 FROM containerd-${TARGETOS} AS containerd
 
 FROM base AS golangci_lint
-ARG GOLANGCI_LINT_VERSION=v2.14.0
-ADD https://github.com/golangci/golangci-lint.git?ref=${GOLANGCI_LINT_VERSION}&keep-git-dir=1 /go/src/github.com/golangci/golangci-lint
+WORKDIR /usr/src/moby-tool
+COPY tools/lint/go.mod tools/lint/go.sum ./
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-        cd /go/src/github.com/golangci/golangci-lint && \
-        GOBIN=/build CGO_ENABLED=0 go install ./cmd/golangci-lint \
-     && /build/golangci-lint --version
-
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 go build -mod=readonly -o /build/golangci-lint github.com/golangci/golangci-lint/v2/cmd/golangci-lint
+EOT
 FROM base AS gotestsum
-# GOTESTSUM_VERSION is the version of gotest.tools/gotestsum to install.
-ARG GOTESTSUM_VERSION=v1.13.0
-ADD https://github.com/gotestyourself/gotestsum.git?ref=${GOTESTSUM_VERSION}&keep-git-dir=1 /go/src/gotest.tools/gotestsum
+WORKDIR /usr/src/moby-tool
+COPY tools/gotestsum/go.mod tools/gotestsum/go.sum ./
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-        cd /go/src/gotest.tools/gotestsum && \
-        GOBIN=/build CGO_ENABLED=0 go install . \
-     && /build/gotestsum --version
-
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 go build -mod=readonly -o /build/gotestsum gotest.tools/gotestsum
+EOT
 FROM base AS shfmt
-ARG SHFMT_VERSION=v3.14.1
-ADD https://github.com/mvdan/sh.git?ref=${SHFMT_VERSION}&keep-git-dir=1 /go/src/mvdan.cc/sh
+WORKDIR /usr/src/moby-tool
+COPY tools/shfmt/go.mod tools/shfmt/go.sum ./
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-        cd /go/src/mvdan.cc/sh && \
-        GOBIN=/build CGO_ENABLED=0 go install ./cmd/shfmt \
-     && /build/shfmt --version
-
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 go build -mod=readonly -o /build/shfmt mvdan.cc/sh/v3/cmd/shfmt
+EOT
 FROM base AS gopls
-# No ARG GOPLS_VERSION, as gopls is only used for devcontainer
+WORKDIR /usr/src/moby-tool
+COPY tools/gopls/go.mod tools/gopls/go.sum ./
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-        GOBIN=/build CGO_ENABLED=0 go install "golang.org/x/tools/gopls@latest" \
-     && /build/gopls version
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 go build -mod=readonly -o /build/gopls golang.org/x/tools/gopls
+EOT
+
+# Docker CLI is an external executable, not a Go module: upstream intentionally
+# ships vendor.mod instead of go.mod. Consume its official release image.
+FROM docker:29.9.3-cli@sha256:5a7af0dcb0e46c803efe9b45371dd21cb500e5b4453250394ac6f06d49b6e6f1 AS dockercli-release
+FROM docker:25.0.5-cli@sha256:9210050a84564f5f2df1dbbe6c0d1b28cd86a784a4b673612a449c6ecb9565f6 AS dockercli-integration-release
 
 FROM base AS dockercli
-WORKDIR /go/src/github.com/docker/cli
-ARG DOCKERCLI_REPOSITORY
-ARG DOCKERCLI_VERSION
-ARG TARGETPLATFORM
-RUN --mount=source=hack/dockerfile/cli.sh,target=/download-or-build-cli.sh \
-    --mount=type=cache,id=dockercli-git-$TARGETPLATFORM,sharing=locked,target=./.git \
-    --mount=type=cache,target=/root/.cache/go-build,id=dockercli-build-$TARGETPLATFORM \
-        rm -f ./.git/*.lock \
-     && /download-or-build-cli.sh ${DOCKERCLI_VERSION} ${DOCKERCLI_REPOSITORY} /build \
-     && /build/docker --version \
-     && /build/docker completion bash >/completion.bash
+COPY --from=dockercli-release /usr/local/bin/docker /build/docker
+RUN /build/docker --version && /build/docker completion bash > /completion.bash
 
 FROM base AS dockercli-integration
-WORKDIR /go/src/github.com/docker/cli
-ARG DOCKERCLI_INTEGRATION_REPOSITORY
-ARG DOCKERCLI_INTEGRATION_VERSION
-ARG TARGETPLATFORM
-RUN --mount=source=hack/dockerfile/cli.sh,target=/download-or-build-cli.sh \
-    --mount=type=cache,id=dockercli-git-$TARGETPLATFORM,sharing=locked,target=./.git \
-    --mount=type=cache,target=/root/.cache/go-build,id=dockercli-build-$TARGETPLATFORM \
-        rm -f ./.git/*.lock \
-     && /download-or-build-cli.sh ${DOCKERCLI_INTEGRATION_VERSION} ${DOCKERCLI_INTEGRATION_REPOSITORY} /build \
-     && /build/docker --version
+COPY --from=dockercli-integration-release /usr/local/bin/docker /build/docker
+RUN /build/docker --version
 
-# runc
 FROM base AS runc-src
 WORKDIR /usr/src/runc
 # RUNC_VERSION sets the version of runc to install in the dev-container.
@@ -357,16 +334,9 @@ FROM binary-dummy AS tini-windows
 FROM tini-${TARGETOS} AS tini
 
 # rootlesskit
-FROM base AS rootlesskit-src
-WORKDIR /usr/src/rootlesskit
-
-# ROOTLESSKIT_VERSION is the version of rootlesskit to install in the dev-container.
-# renovate: datasource=github-tags depName=rootless-containers/rootlesskit
-ARG ROOTLESSKIT_VERSION=v3.3.0
-ADD https://github.com/rootless-containers/rootlesskit.git?ref=${ROOTLESSKIT_VERSION}&keep-git-dir=1 .
-
 FROM base AS rootlesskit-build
-WORKDIR /go/src/github.com/rootless-containers/rootlesskit
+WORKDIR /usr/src/moby-tool
+COPY tools/rootlesskit/go.mod tools/rootlesskit/go.sum ./
 ARG TARGETPLATFORM
 RUN --mount=type=cache,sharing=locked,id=moby-rootlesskit-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-rootlesskit-aptcache,target=/var/cache/apt \
@@ -376,20 +346,21 @@ RUN --mount=type=cache,sharing=locked,id=moby-rootlesskit-aptlib,target=/var/lib
             linux-libc-dev \
             pkg-config
 ARG DOCKER_STATIC
-RUN --mount=from=rootlesskit-src,src=/usr/src/rootlesskit,rw \
-    --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=rootlesskit-build-$TARGETPLATFORM <<EOT
   set -e
 
+  go mod download
+  go mod verify
   if [ "$DOCKER_STATIC" = "1" ]; then
       set -x
       export CGO_ENABLED=0
-      xx-go build -tags=urfave_cli_no_docs -ldflags='-s -w' -o /build/rootlesskit ./cmd/rootlesskit
+      xx-go build -tags=urfave_cli_no_docs -ldflags='-s -w' -o /build/rootlesskit github.com/rootless-containers/rootlesskit/v3/cmd/rootlesskit
       xx-verify --static /build/rootlesskit
   else
       set -x
       export CGO_ENABLED=1
-      xx-go build -ldflags='-s -w -linkmode=external' -o /build/rootlesskit ./cmd/rootlesskit
+      xx-go build -ldflags='-s -w -linkmode=external' -o /build/rootlesskit github.com/rootless-containers/rootlesskit/v3/cmd/rootlesskit
       xx-verify /build/rootlesskit
   fi
 EOT
@@ -452,8 +423,8 @@ FROM binary-dummy AS containerutil-linux
 FROM containerutil-build AS containerutil-windows-amd64
 FROM containerutil-windows-${TARGETARCH} AS containerutil-windows
 FROM containerutil-${TARGETOS} AS containerutil
-FROM docker/buildx-bin:${BUILDX_VERSION} AS buildx
-FROM docker/compose-bin:${COMPOSE_VERSION} AS compose
+FROM docker/buildx-bin:0.39.0@sha256:aa2eb88bded47a9ea6f6eb88eb2db525ac55c3fa10b7e0d683035d5e4acc2050 AS buildx
+FROM docker/compose-bin:v5.7.1@sha256:6a6704a7ccbc45eb4cc7e5b71dba685e9bc23705c580430f15034b2b5e46ec2b AS compose
 
 FROM base AS dev-systemd-false
 COPY --link --from=frozen-images /build/ /docker-frozen-images
@@ -691,7 +662,7 @@ COPY --link --from=gopls         /build/ /usr/local/bin/
 # usage:
 # > docker buildx bake dind
 # > docker run -d --restart always --privileged --name devdind -p 12375:2375 docker-dind --debug --host=tcp://0.0.0.0:2375 --tlsverify=false
-FROM docker:dind AS dind
+FROM docker:dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679 AS dind
 COPY --link --from=dockercli /build/docker /usr/local/bin/
 COPY --link --from=buildx    /buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --link --from=compose   /docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
