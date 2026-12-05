@@ -242,8 +242,8 @@ EOT
 
 # Docker CLI is an external executable, not a Go module: upstream intentionally
 # ships vendor.mod instead of go.mod. Consume its official release image.
-FROM docker:29.9.3-cli AS dockercli-release
-FROM docker:25.0.5-cli AS dockercli-integration-release
+FROM docker:29.9.3-cli@sha256:5a7af0dcb0e46c803efe9b45371dd21cb500e5b4453250394ac6f06d49b6e6f1 AS dockercli-release
+FROM docker:25.0.5-cli@sha256:9210050a84564f5f2df1dbbe6c0d1b28cd86a784a4b673612a449c6ecb9565f6 AS dockercli-integration-release
 
 FROM base AS dockercli
 COPY --from=dockercli-release /usr/local/bin/docker /build/docker

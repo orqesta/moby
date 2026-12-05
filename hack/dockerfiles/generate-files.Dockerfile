@@ -1,8 +1,5 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
-ARG GO_VERSION=1.27.4
-ARG BASE_DEBIAN_DISTRO=trixie
-
 # The official compiler and standard schemas exist only in the generation build.
 FROM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS base
 ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
@@ -32,24 +29,19 @@ RUN <<EOT
   git commit -m 'init'
 EOT
 
-FROM base AS tools
+# Keep dependency resolution, tool compilation and generation in one build
+# operation so the module cache is shared without exporting it as an artifact.
+FROM base AS generated
 RUN --mount=from=src,source=/out,target=.,rw \
-    --mount=type=cache,target=/root/.cache/go-build <<EOT
+    --mount=type=cache,target=/go/pkg/mod,id=moby-generate-modules,sharing=locked \
+    --mount=type=cache,target=/root/.cache/go-build,id=moby-generate-build <<EOT
   set -ex
   go mod download
   go mod verify
-  # Install only the tools declared in the root Go module.
   go install -v tool
   go build -v \
     -o /usr/bin/pluginrpc-gen \
     ./pkg/plugins/pluginrpc-gen
-EOT
-
-FROM tools AS generated
-RUN --mount=from=src,source=/out,target=.,rw <<EOT
-  set -ex
-  go mod download
-  go mod verify
   export GOGO_PROTOBUF_DIR="$(go list -m -f '{{.Dir}}' github.com/gogo/protobuf)"
   test -f "$GOGO_PROTOBUF_DIR/gogoproto/gogo.proto"
   go generate -v ./...
