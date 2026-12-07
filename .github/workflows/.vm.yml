@@ -45,9 +45,12 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       -
         name: Build integration test dependencies
+        timeout-minutes: 20
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         with:
           targets: test-integration-deps
+          set: |
+            test-integration-deps.output=type=tar,dest=${{ runner.temp }}/test-integration-deps.tar
       -
         name: Set up Lima
         uses: lima-vm/lima-actions/setup@55627e31b78637bf254a8b2a14da8ea7d12564e5  # v1.1.0
@@ -91,14 +94,13 @@ jobs:
         run: |
           set -eux -o pipefail
           lima sudo bash < hack/host/provision.sh
-          mv bundles/test-integration-deps "${RUNNER_TEMP}/test-integration-deps"
-          # BuildKit also creates bundles/ with mode 0700, which the harness
-          # preserves when cleaning its contents. Test daemons need to traverse it.
-          chmod 0755 bundles
-          # BuildKit's local exporter creates the output directory with mode 0700
-          # and assigns files to the runner. Preserve guest directory metadata,
-          # especially /, and install the dependencies as root.
-          tar -C "${RUNNER_TEMP}/test-integration-deps" -c . | lima sudo tar -C / -x --no-same-owner --no-overwrite-dir
+          # Export a single tar stream rather than copying the Go distribution
+          # and all fixtures file by file with BuildKit's local exporter.
+          archive="${RUNNER_TEMP}/test-integration-deps.tar"
+          test -s "$archive"
+          # Preserve guest directory metadata and install the dependencies as root.
+          lima sudo tar -C / -x --no-same-owner --no-overwrite-dir < "$archive"
+          rm -- "$archive"
       -
         name: Copy the current directory
         run: |
@@ -181,7 +183,15 @@ jobs:
         name: Test daemon logs
         if: always()
         run: |
-          cat bundles/test-integration/docker.log
+          if [ -f bundles/test-integration/docker.log ]; then
+            cat bundles/test-integration/docker.log
+          else
+            echo "No daemon log was produced."
+          fi
+      -
+        name: Clean integration dependency archive
+        if: always()
+        run: rm -f -- "${RUNNER_TEMP}/test-integration-deps.tar"
       -
         name: Upload reports
         if: always()
