@@ -14,13 +14,10 @@ DOCKER_IMAGE := docker-api-dev
 
 DOCKER_WORKDIR := -w $(PROJECT_PATH)/api
 
-DOCKER_FLAGS := $(DOCKER) run --rm $(DOCKER_MOUNT) $(DOCKER_WORKDIR)
+DOCKER_FLAGS := $(DOCKER) run --rm --pull=never $(DOCKER_MOUNT) $(DOCKER_WORKDIR)
 DOCKER_RUN := $(DOCKER_FLAGS) "$(DOCKER_IMAGE)"
 
 DOCKER_CONTAINER_NAME := $(if $(CONTAINER_NAME),--name $(CONTAINER_NAME),)
-
-DOCKER_BUILD_ARGS += --build-arg=GO_VERSION
-DOCKER_BUILD_ARGS += --build-arg=SWAGGER_VERSION
 
 BUILD_CMD := $(BUILDX) build
 
@@ -30,12 +27,12 @@ SWAGGER_DOCS_PORT ?= 9000
 
 .PHONY: build
 build:
-	$(BUILD_CMD) $(DOCKER_BUILD_ARGS) \
+	$(BUILD_CMD) \
 		--target dev \
 		--load \
 		-t "$(DOCKER_IMAGE)" \
 		-f Dockerfile \
-		.
+		..
 
 .PHONY: swagger-gen
 swagger-gen: build ## generate swagger.yaml and API types

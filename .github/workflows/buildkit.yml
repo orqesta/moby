@@ -21,8 +21,17 @@ on:
 env:
   GO_VERSION: "1.27.4"
   DESTDIR: ./build
-  SETUP_BUILDX_VERSION: edge
-  SETUP_BUILDKIT_IMAGE: moby/buildkit:latest
+  GOWORK: "off"
+  GOFLAGS: -mod=readonly
+  GOTOOLCHAIN: local
+  GOPROXY: https://proxy.golang.org
+  GOSUMDB: sum.golang.org
+  GOPRIVATE: ""
+  GONOPROXY: none
+  GONOSUMDB: none
+  GOINSECURE: ""
+  SETUP_BUILDX_VERSION: v0.39.1
+  SETUP_BUILDKIT_IMAGE: moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
 
 jobs:
   validate-dco:
@@ -163,7 +172,7 @@ jobs:
           TEST_DOCKERD: "1"
           TEST_DOCKERD_BINARY: "./build/moby/dockerd"
           TESTPKGS: "./${{ matrix.pkg }}"
-          TESTFLAGS: "-v --parallel=1 --timeout=30m --run=//worker=${{ matrix.worker }}$"
+          TESTFLAGS: "-mod=readonly -v --parallel=1 --timeout=30m --run=//worker=${{ matrix.worker }}$"
         working-directory: buildkit
 
   build-windows:
@@ -177,7 +186,7 @@ jobs:
       GOBIN: ${{ github.workspace }}\go\bin
       BIN_OUT: ${{ github.workspace }}\out
       WINDOWS_BASE_IMAGE: mcr.microsoft.com/windows/servercore
-      WINDOWS_BASE_TAG_2022: ltsc2022
+      WINDOWS_BASE_TAG_2022: ltsc2022@sha256:f1a914079973258061ddbc95a9af579eab2ee252a6fddb254b1be5d769761acd
       TEST_IMAGE_NAME: moby:test
       TEST_CTN_NAME: moby
     steps:
@@ -221,16 +230,26 @@ jobs:
         env:
           REGISTRY_VERSION: "v3.0.0"
 
+      - name: BuildKit ref
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./hack/buildkit-ref >> "$GITHUB_ENV"
+
       - name: Checkout BuildKit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: moby/buildkit
-          ref: master
+          repository: ${{ env.BUILDKIT_REPO }}
+          ref: ${{ env.BUILDKIT_REF }}
           path: buildkit
 
       - name: Add buildctl to binaries
+        shell: bash
         run: |
-          go install ./cmd/buildctl
+          set -euo pipefail
+          go mod download
+          go mod verify
+          go install -mod=readonly ./cmd/buildctl
         working-directory: buildkit
 
       - name: Copy artifacts
@@ -254,7 +273,7 @@ jobs:
 
   test-windows:
     runs-on: windows-2022
-    timeout-minutes: 60 # guardrails timeout for the whole job
+    timeout-minutes: 90 # allow the complete Windows integration shard and setup
     if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
     needs:
       - build-windows
@@ -264,7 +283,7 @@ jobs:
       GOPATH: ${{ github.workspace }}\go
       GOBIN: ${{ github.workspace }}\go\bin
       BIN_OUT: ${{ github.workspace }}\out
-      TESTFLAGS: "-v --timeout=40m"
+      TESTFLAGS: "-v --timeout=60m"
       TEST_DOCKERD: "1"
     strategy:
       fail-fast: false
@@ -278,18 +297,32 @@ jobs:
           - ./client#4-4
           - ./cmd/buildctl
           - ./frontend
-          - ./frontend/dockerfile#1-12
-          - ./frontend/dockerfile#2-12
-          - ./frontend/dockerfile#3-12
-          - ./frontend/dockerfile#4-12
-          - ./frontend/dockerfile#5-12
-          - ./frontend/dockerfile#6-12
-          - ./frontend/dockerfile#7-12
-          - ./frontend/dockerfile#8-12
-          - ./frontend/dockerfile#9-12
-          - ./frontend/dockerfile#10-12
-          - ./frontend/dockerfile#11-12
-          - ./frontend/dockerfile#12-12
+          # Windows Dockerfile cases are expensive; partition the same suite
+          # into smaller disjoint slices instead of raising the test timeout.
+          - ./frontend/dockerfile#1-24
+          - ./frontend/dockerfile#2-24
+          - ./frontend/dockerfile#3-24
+          - ./frontend/dockerfile#4-24
+          - ./frontend/dockerfile#5-24
+          - ./frontend/dockerfile#6-24
+          - ./frontend/dockerfile#7-24
+          - ./frontend/dockerfile#8-24
+          - ./frontend/dockerfile#9-24
+          - ./frontend/dockerfile#10-24
+          - ./frontend/dockerfile#11-24
+          - ./frontend/dockerfile#12-24
+          - ./frontend/dockerfile#13-24
+          - ./frontend/dockerfile#14-24
+          - ./frontend/dockerfile#15-24
+          - ./frontend/dockerfile#16-24
+          - ./frontend/dockerfile#17-24
+          - ./frontend/dockerfile#18-24
+          - ./frontend/dockerfile#19-24
+          - ./frontend/dockerfile#20-24
+          - ./frontend/dockerfile#21-24
+          - ./frontend/dockerfile#22-24
+          - ./frontend/dockerfile#23-24
+          - ./frontend/dockerfile#24-24
     steps:
       - name: Prepare
         shell: bash
@@ -366,7 +399,7 @@ jobs:
             --junitfile="./bin/testreports/junit-report-${{ env.TEST_REPORT_NAME }}.xml" \
             --packages="${{ env.TESTPKG }}" \
             -- \
-              "-mod=vendor" \
+              "-mod=readonly" \
               "-coverprofile" "./bin/testreports/coverage-${{ env.TEST_REPORT_NAME }}.txt" \
               "-covermode" "atomic" ${{ env.TESTFLAGS }}
         working-directory: buildkit

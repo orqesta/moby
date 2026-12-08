@@ -1,0 +1,123 @@
+# One-time resolution of missing immutable inputs. Remove before the PR is accepted.
+name: Resolve final build input locks
+on:
+  pull_request:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  resolve-tools:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: teststat
+            package: github.com/vearutop/teststat
+            version: v0.1.25
+          - name: gotestlist
+            package: github.com/crazy-max/gotestlist/cmd/gotestlist
+            version: v0.3.1
+          - name: registry
+            package: github.com/distribution/distribution/v3/cmd/registry
+            version: v3.0.0
+          - name: buildctl
+            package: github.com/moby/buildkit/cmd/buildctl
+            version: v0.35.0
+          - name: runhcs
+            package: github.com/Microsoft/hcsshim/cmd/containerd-shim-runhcs-v1
+            version: v0.15.0-rc.4
+    container:
+      image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+    env:
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOPRIVATE: ""
+      GONOPROXY: none
+      GONOSUMDB: none
+      GOINSECURE: ""
+      TOOL_NAME: ${{ matrix.name }}
+      TOOL_PACKAGE: ${{ matrix.package }}
+      TOOL_VERSION: ${{ matrix.version }}
+    steps:
+      - name: Resolve native Go module
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          cd "$tmp"
+          go mod init "github.com/moby/moby/v2/tools/$TOOL_NAME"
+          go get -tool "$TOOL_PACKAGE@$TOOL_VERSION"
+          go mod tidy
+          go mod download
+          go mod verify
+          go mod tidy -diff
+          echo '--- BEGIN GO.MOD ---'
+          cat go.mod
+          echo '--- END GO.MOD ---'
+          echo '--- BEGIN GO.SUM ---'
+          cat go.sum
+          echo '--- END GO.SUM ---'
+  resolve-windows:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Resolve exact external archive hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          cd "$tmp"
+          curl -fsSL https://www.nuget.org/api/v2/package/GitForWindows/2.11.1 -o gitsetup.zip
+          curl -fsSL https://go.dev/dl/go1.27.4.windows-amd64.zip -o go.zip
+          curl -fsSL https://raw.githubusercontent.com/moby/docker-tdmgcc/ce3b4947068dbe69dac613f8b58ad834be783e00/gcc.zip -o gcc.zip
+          curl -fsSL https://raw.githubusercontent.com/moby/docker-tdmgcc/ce3b4947068dbe69dac613f8b58ad834be783e00/runtime.zip -o runtime.zip
+          curl -fsSL https://raw.githubusercontent.com/moby/docker-tdmgcc/ce3b4947068dbe69dac613f8b58ad834be783e00/binutils.zip -o binutils.zip
+          curl -fsSL https://download.docker.com/win/static/stable/x86_64/docker-25.0.5.zip -o docker.zip
+          curl -fsSL https://github.com/docker/buildx/releases/download/v0.39.0/buildx-v0.39.0.windows-amd64.exe -o docker-buildx.exe
+          go_sha=$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | jq -er '[.[].files[] | select(.filename=="go1.27.4.windows-amd64.zip")][0].sha256')
+          printf '%s  go.zip\n' "$go_sha" | sha256sum --check
+          echo '--- BEGIN WINDOWS SHA256 ---'
+          sha256sum gitsetup.zip go.zip gcc.zip runtime.zip binutils.zip docker.zip docker-buildx.exe
+          echo '--- END WINDOWS SHA256 ---'
+  resolve-python:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Resolve hashes for the complete validated Python graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, urllib.request
+          print("--- BEGIN REQUIREMENTS LOCK ---")
+          for line in open("api/requirements.txt"):
+              name, version = line.strip().split("==")
+              with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30) as response:
+                  data = json.load(response)
+              hashes = sorted({item["digests"]["sha256"] for item in data["urls"]})
+              if not hashes:
+                  raise RuntimeError(f"No published files for {name}=={version}")
+              print(f"{name}=={version}" + "".join(f" --hash=sha256:{h}" for h in hashes))
+          print("--- END REQUIREMENTS LOCK ---")
+          PY
+  resolve-images:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - redocly/redoc:v2.5.3
+          - otel/opentelemetry-collector-contrib:0.144.0
+    steps:
+      - name: Read immutable OCI manifest
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker buildx imagetools inspect "$IMAGE"

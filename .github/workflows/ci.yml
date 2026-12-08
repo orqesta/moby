@@ -20,8 +20,8 @@ on:
 
 env:
   DESTDIR: ./build
-  SETUP_BUILDX_VERSION: edge
-  SETUP_BUILDKIT_IMAGE: moby/buildkit:latest
+  SETUP_BUILDX_VERSION: v0.39.1
+  SETUP_BUILDKIT_IMAGE: moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
 
 jobs:
   validate-dco:
