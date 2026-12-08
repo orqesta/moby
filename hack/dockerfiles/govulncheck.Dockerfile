@@ -9,7 +9,7 @@ ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
     GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
     GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
 WORKDIR /usr/src/moby
-RUN apk add --no-cache jq moreutils
+RUN apk add --no-cache jq=1.8.2-r0 moreutils=0.70-r1
 COPY tools/govulncheck/go.mod tools/govulncheck/go.sum /tmp/govulncheck/
 RUN --mount=type=cache,target=/root/.cache \
     --mount=type=cache,target=/go/pkg/mod \

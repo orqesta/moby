@@ -41,7 +41,7 @@ COPY --from=xx / /
 RUN go telemetry off && [ "$(go telemetry)" = "off" ] || { echo "Failed to disable Go telemetry"; exit 1; }
 RUN echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
-COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian-trixie.sources
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
 RUN apt-get update && apt-get install --no-install-recommends -y file
 ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
     GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
@@ -57,7 +57,7 @@ RUN mkdir /build && mv /bin/registry /build/registry
 # be updated when adding images to this list)
 FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS frozen-images
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
-COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian-trixie.sources
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
 RUN --mount=type=cache,sharing=locked,id=moby-frozen-images-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-frozen-images-aptcache,target=/var/cache/apt \
        apt-get update && apt-get install -y --no-install-recommends \

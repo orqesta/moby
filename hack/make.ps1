@@ -516,38 +516,27 @@ Try {
         # Perform the actual build
         if ($Daemon) { Execute-Build "daemon" "daemon" "dockerd" $ldflags }
         if ($Client) {
-            # Get the Docker channel and version from the environment, or use the defaults.
-            if (-not ($channel = $env:DOCKERCLI_CHANNEL)) { $channel = "stable" }
-            if (-not ($version = $env:DOCKERCLI_VERSION)) { $version = "25.0.5" }
-
-            # Download the zip file and extract the client executable.
-            Write-Host "INFO: Downloading docker/cli version $version from $channel..."
-            $url = "https://download.docker.com/win/static/$channel/x86_64/docker-$version.zip"
-            Invoke-WebRequest $url -OutFile "docker.zip"
-            Try {
+            # CLI and Buildx are official external executables, not Go libraries.
+            $cliUrl = 'https://download.docker.com/win/static/stable/x86_64/docker-25.0.5.zip'
+            $buildxUrl = 'https://github.com/docker/buildx/releases/download/v0.39.0/buildx-v0.39.0.windows-amd64.exe'
+            $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
+            New-Item -ItemType Directory $tempDir | Out-Null
+            try {
+                $archive = Join-Path $tempDir 'docker.zip'
+                Invoke-WebRequest -UseBasicParsing -Uri $cliUrl -OutFile $archive
                 Add-Type -AssemblyName System.IO.Compression.FileSystem
-                $zip = [System.IO.Compression.ZipFile]::OpenRead("$PWD\docker.zip")
-                Try {
-                    if (-not ($entry = $zip.Entries | Where-Object { $_.Name -eq "docker.exe" })) {
-                        Throw "Cannot find docker.exe in $url"
-                    }
+                $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+                try {
+                    $entry = $zip.Entries | Where-Object { $_.Name -eq 'docker.exe' }
+                    if (-not $entry) { throw "Cannot find docker.exe in $cliUrl" }
                     [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$PWD\bundles\docker.exe", $true)
-                }
-                Finally {
+                } finally {
                     $zip.Dispose()
                 }
+                Invoke-WebRequest -UseBasicParsing -Uri $buildxUrl -OutFile "$PWD\bundles\docker-buildx.exe"
+            } finally {
+                Remove-Item -Recurse -Force $tempDir
             }
-            Finally {
-                Remove-Item -Force "docker.zip"
-            }
-
-            if (-not ($buildx = $env:BUILDX_VERSION)) {
-                # renovate: datasource=docker depName=docker/buildx-bin versioning=docker
-                $buildx = "0.39.0"
-            }
-            Write-Host "INFO: Downloading docker/buildx version $buildx..."
-            $url = "https://github.com/docker/buildx/releases/download/v${buildx}/buildx-v${buildx}.windows-amd64.exe"
-            Invoke-WebRequest $url -OutFile "$PWD\bundles\docker-buildx.exe"
         }
     }
 

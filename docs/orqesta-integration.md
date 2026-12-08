@@ -23,6 +23,10 @@ Containerd, ctr, the Linux runc shim and runc are compiled from the checked-in n
 
 The main Linux build and frozen-image preparation use the same dated, signed Debian Snapshot source as Protobuf generation. Non-Go source dependencies (Tini, crun and Windows container utility) are built at immutable Git commits verified by the Dockerfile frontend. Unused CRIU acquisition, legacy installers and the alternative simple Dockerfile have been removed; the supported development build is the main Dockerfile's `dev` target.
 
+The Windows development image uses the pinned Server Core images and the same containerd module and hcsshim source as the cross-build. The Windows CLI and Buildx are official, exact-version executables. The compiler source archives use a fixed commit. The validation workflow transfers its built development image as a required artifact rather than silently rebuilding after a cache miss. BuildKit tests select the commit derived from the root module and request read-only Go dependency resolution.
+
+The OpenAPI image pins the complete Python package version set observed in the validated API workflow and its Alpine packages. The remaining archive hashes and reporting-tool module checksums must be integrated before acceptance; no checksum is synthesized or guessed.
+
 ## SwarmKit integration
 
 The root `go.mod` declares `github.com/moby/swarmkit/v2` as a dependency and uses a single module replacement:
