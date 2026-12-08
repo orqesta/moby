@@ -278,18 +278,32 @@ jobs:
           - ./client#4-4
           - ./cmd/buildctl
           - ./frontend
-          - ./frontend/dockerfile#1-12
-          - ./frontend/dockerfile#2-12
-          - ./frontend/dockerfile#3-12
-          - ./frontend/dockerfile#4-12
-          - ./frontend/dockerfile#5-12
-          - ./frontend/dockerfile#6-12
-          - ./frontend/dockerfile#7-12
-          - ./frontend/dockerfile#8-12
-          - ./frontend/dockerfile#9-12
-          - ./frontend/dockerfile#10-12
-          - ./frontend/dockerfile#11-12
-          - ./frontend/dockerfile#12-12
+          # Windows Dockerfile cases are expensive; partition the same suite
+          # into smaller disjoint slices instead of raising the test timeout.
+          - ./frontend/dockerfile#1-24
+          - ./frontend/dockerfile#2-24
+          - ./frontend/dockerfile#3-24
+          - ./frontend/dockerfile#4-24
+          - ./frontend/dockerfile#5-24
+          - ./frontend/dockerfile#6-24
+          - ./frontend/dockerfile#7-24
+          - ./frontend/dockerfile#8-24
+          - ./frontend/dockerfile#9-24
+          - ./frontend/dockerfile#10-24
+          - ./frontend/dockerfile#11-24
+          - ./frontend/dockerfile#12-24
+          - ./frontend/dockerfile#13-24
+          - ./frontend/dockerfile#14-24
+          - ./frontend/dockerfile#15-24
+          - ./frontend/dockerfile#16-24
+          - ./frontend/dockerfile#17-24
+          - ./frontend/dockerfile#18-24
+          - ./frontend/dockerfile#19-24
+          - ./frontend/dockerfile#20-24
+          - ./frontend/dockerfile#21-24
+          - ./frontend/dockerfile#22-24
+          - ./frontend/dockerfile#23-24
+          - ./frontend/dockerfile#24-24
     steps:
       - name: Prepare
         shell: bash
