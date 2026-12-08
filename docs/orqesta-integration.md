@@ -17,6 +17,12 @@ go test ./...
 
 The project's existing CI also performs platform-specific builds and validation. Ordinary compilation and tests do not require running dependency synchronization scripts or regenerating generated files.
 
+## Runtime and system build inputs
+
+Containerd, ctr, the Linux runc shim and runc are compiled from the checked-in native tool modules in `tools/containerd` and `tools/runc`. The Windows runhcs shim is built using the verified hcsshim module selected by containerd, with that upstream module's own Go manifests. All Go builds use the public module proxy and checksum database with read-only manifests.
+
+The main Linux build and frozen-image preparation use the same dated, signed Debian Snapshot source as Protobuf generation. Non-Go source dependencies (Tini, crun and Windows container utility) are built at immutable Git commits verified by the Dockerfile frontend. Unused CRIU acquisition, legacy installers and the alternative simple Dockerfile have been removed; the supported development build is the main Dockerfile's `dev` target.
+
 ## SwarmKit integration
 
 The root `go.mod` declares `github.com/moby/swarmkit/v2` as a dependency and uses a single module replacement:

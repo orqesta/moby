@@ -2,23 +2,12 @@
 
 ARG GO_VERSION=1.27.4
 ARG BASE_DEBIAN_DISTRO=trixie
-ARG GOLANG_IMAGE="golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28"
 
-# XX_VERSION specifies the version of the xx utility to use.
-# It must be a valid tag in the docker.io/tonistiigi/xx image repository.
-
-# CLI versions are fixed in the release image stages below.
-
-# BUILDX_VERSION is the version of buildx to install in the dev container.
-
-# COMPOSE_VERSION is the version of compose to install in the dev container.
+# External executables and cross-compilation helpers are fixed below.
 
 ARG SYSTEMD="false"
 ARG FIREWALLD="false"
 ARG DOCKER_STATIC=1
-
-# REGISTRY_VERSION is the version of the registry to use for integration tests.
-# It must be a valid tag in the docker.io/library/registry image repository.
 
 # delve is currently only supported on linux/amd64, linux/arm64, and linux/ppc64le;
 # https://github.com/go-delve/delve/blob/v1.26.0/pkg/proc/native/support_sentinel.go#L1
@@ -43,7 +32,7 @@ FROM scratch AS binary-dummy
 COPY --from=build-dummy /build /build
 
 # base
-FROM --platform=$BUILDPLATFORM ${GOLANG_IMAGE} AS base
+FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS base
 COPY --from=xx / /
 # Disable collecting local telemetry, as collected by Go and Delve;
 #
@@ -51,20 +40,13 @@ COPY --from=xx / /
 # - https://go.dev/doc/telemetry#background
 RUN go telemetry off && [ "$(go telemetry)" = "off" ] || { echo "Failed to disable Go telemetry"; exit 1; }
 RUN echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian-trixie.sources
 RUN apt-get update && apt-get install --no-install-recommends -y file
 ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
     GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
     GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
 
-FROM base AS criu
-ADD --chmod=0644 https://download.opensuse.org/repositories/devel:/tools:/criu/Debian_11/Release.key /etc/apt/trusted.gpg.d/criu.gpg.asc
-RUN --mount=type=cache,sharing=locked,id=moby-criu-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-criu-aptcache,target=/var/cache/apt \
-        echo 'deb https://download.opensuse.org/repositories/devel:/tools:/criu/Debian_12/ /' > /etc/apt/sources.list.d/criu.list \
-        && apt-get update \
-        && apt-get install -y --no-install-recommends criu \
-        && install -D /usr/sbin/criu /build/criu \
-        && /build/criu --version
 
 # registry
 FROM distribution/distribution:3.1.2@sha256:d106962e6fe3fa69c178cec77eeeee5edb626b8df6535b7bd6b95e658a0a5ca9 AS registry
@@ -74,6 +56,8 @@ RUN mkdir /build && mv /bin/registry /build/registry
 # See also frozenImages in "testutil/environment/protect.go" (which needs to
 # be updated when adding images to this list)
 FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS frozen-images
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian-trixie.sources
 RUN --mount=type=cache,sharing=locked,id=moby-frozen-images-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-frozen-images-aptcache,target=/var/cache/apt \
        apt-get update && apt-get install -y --no-install-recommends \
@@ -121,17 +105,10 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build -mod=readonly -o /build/go-winres github.com/tc-hib/go-winres
 EOT
 
-FROM base AS containerd-src
-WORKDIR /usr/src/containerd
-# CONTAINERD_VERSION is the version of containerd to use for CI and static binaries.
-# It is used to build containerd binaries, and used for the integration tests.
-# The distributed docker .deb and .rpm packages depend on a separate (containerd.io)
-# package, which may be a different version than specified here.
-ARG CONTAINERD_VERSION=v2.4.2
-ADD https://github.com/containerd/containerd.git?ref=${CONTAINERD_VERSION}&keep-git-dir=1 .
-
+# containerd and its Linux shim are Go commands with their own locked module.
 FROM base AS containerd-build
-WORKDIR /go/src/github.com/containerd/containerd
+WORKDIR /usr/src/moby-tool
+COPY tools/containerd/go.mod tools/containerd/go.sum ./
 ARG TARGETPLATFORM
 RUN --mount=type=cache,sharing=locked,id=moby-containerd-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-containerd-aptcache,target=/var/cache/apt \
@@ -139,58 +116,55 @@ RUN --mount=type=cache,sharing=locked,id=moby-containerd-aptlib,target=/var/lib/
             gcc \
             pkg-config
 ARG DOCKER_STATIC
-RUN --mount=from=containerd-src,src=/usr/src/containerd,rw \
+RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=containerd-build-$TARGETPLATFORM <<EOT
-  set -e
-
-  make_flags=
+  set -ex
+  go mod download
+  go mod verify
+  tags="grpcnotrace urfave_cli_no_docs"
+  ldflags="-X github.com/containerd/containerd/v2/version.Version=v2.4.2 -X github.com/containerd/containerd/v2/version.Revision=b7a25261e029d68978bbf290df0a62fc819b3c51 -X github.com/containerd/containerd/v2/version.Package=github.com/containerd/containerd/v2 -s -w"
   verify_flags=
   cgo_enabled=1
   if [ "$DOCKER_STATIC" = "1" ]; then
-      make_flags=STATIC=1
+      tags="$tags osusergo netgo static_build"
+      ldflags="$ldflags -extldflags -static"
       verify_flags=--static
       cgo_enabled=0
   fi
-
-  set -x
-  xx-go --wrap
-  binaries="bin/containerd bin/ctr"
   exe_suffix=
   if [ "$(xx-info os)" = "windows" ]; then
       exe_suffix=.exe
-  else
-      binaries="$binaries bin/containerd-shim-runc-v2"
   fi
-  CC="$(xx-info)-gcc" CGO_ENABLED=$cgo_enabled make $make_flags BUILDTAGS=grpcnotrace $binaries
   mkdir /build
-  for binary in $binaries; do
-      xx-verify $verify_flags "$binary"
-      mv "$binary" "/build/${binary##*/}$exe_suffix"
+  for command in containerd ctr; do
+      CGO_ENABLED=$cgo_enabled xx-go build -mod=readonly -trimpath -tags "$tags" -ldflags "$ldflags" -o "/build/$command$exe_suffix" "github.com/containerd/containerd/v2/cmd/$command"
+      xx-verify $verify_flags "/build/$command$exe_suffix"
   done
-EOT
-
-FROM base AS runhcs-src
-WORKDIR /usr/src/hcsshim
-# Override the shim version tested with the selected containerd release.
-ARG RUNHCS_REF
-RUN --mount=from=containerd-src,src=/usr/src/containerd,target=/usr/src/containerd <<EOT
-  set -ex
-  if [ -z "$RUNHCS_REF" ]; then
-      RUNHCS_REF=$(cat /usr/src/containerd/script/setup/runhcs-version)
+  if [ "$(xx-info os)" != "windows" ]; then
+      CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -tags "$tags no_grpc" -ldflags "$ldflags" -o /build/containerd-shim-runc-v2 github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2
+      xx-verify --static /build/containerd-shim-runc-v2
   fi
-  git init .
-  git remote add origin https://github.com/Microsoft/hcsshim.git
-  git fetch --depth=1 origin "$RUNHCS_REF"
-  git checkout -q FETCH_HEAD
 EOT
 
+# The Windows shim version is selected by containerd's verified dependency
+# graph. Build it as the authenticated upstream Go module, not a Git checkout.
 FROM base AS runhcs-build
-WORKDIR /usr/src/hcsshim
+WORKDIR /usr/src/moby-tool
+COPY tools/containerd/go.mod tools/containerd/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=from=runhcs-src,src=/usr/src/hcsshim,rw \
+RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=runhcs-build-$TARGETPLATFORM <<EOT
   set -ex
-  CGO_ENABLED=0 xx-go build -mod=mod -o /build/containerd-shim-runhcs-v1.exe ./cmd/containerd-shim-runhcs-v1
+  go mod download
+  go mod verify
+  module_dir=$(go list -m -f '{{.Dir}}' github.com/Microsoft/hcsshim)
+  test -n "$module_dir"
+  test -f "$module_dir/go.mod"
+  test -f "$module_dir/go.sum"
+  cd "$module_dir"
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/containerd-shim-runhcs-v1.exe ./cmd/containerd-shim-runhcs-v1
   xx-verify --static /build/containerd-shim-runhcs-v1.exe
 EOT
 
@@ -253,18 +227,10 @@ FROM base AS dockercli-integration
 COPY --from=dockercli-integration-release /usr/local/bin/docker /build/docker
 RUN /build/docker --version
 
-FROM base AS runc-src
-WORKDIR /usr/src/runc
-# RUNC_VERSION sets the version of runc to install in the dev-container.
-# This version should usually match the version that is used by the containerd version
-# that is used. If you need to update runc, open a pull request in the containerd
-# project first, and update both after that is merged.
-# renovate: datasource=github-tags depName=opencontainers/runc
-ARG RUNC_VERSION=v1.5.3
-ADD https://github.com/opencontainers/runc.git?ref=${RUNC_VERSION}&keep-git-dir=1 .
-
+# runc uses the verified command module, with the upstream Linux build tags.
 FROM base AS runc-build
-WORKDIR /go/src/github.com/opencontainers/runc
+WORKDIR /usr/src/moby-tool
+COPY tools/runc/go.mod tools/runc/go.sum ./
 ARG TARGETPLATFORM
 RUN --mount=type=cache,sharing=locked,id=moby-runc-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-runc-aptcache,target=/var/cache/apt \
@@ -275,23 +241,35 @@ RUN --mount=type=cache,sharing=locked,id=moby-runc-aptlib,target=/var/lib/apt \
             libseccomp-dev \
             pkg-config
 ARG DOCKER_STATIC
-RUN --mount=from=runc-src,src=/usr/src/runc,rw \
+RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=runc-build-$TARGETPLATFORM <<EOT
-  set -e
-  xx-go --wrap
-
-  target=runc
+  set -ex
+  go mod download
+  go mod verify
+  tags="seccomp urfave_cli_no_docs"
+  ldflags="-X main.gitCommit=v1.5.3-0-g46365c629"
+  buildmode=
   verify_flags=
+  arch=$(xx-go env GOARCH)
   if [ "$DOCKER_STATIC" = "1" ]; then
-    target=static
-    verify_flags=--static
+      tags="$tags netgo osusergo"
+      verify_flags=--static
+      case "$arch" in
+          amd64|arm64)
+              buildmode=-buildmode=pie
+              ldflags="$ldflags -linkmode external -extldflags -static-pie"
+              ;;
+          *)
+              ldflags="$ldflags -extldflags -static"
+              ;;
+      esac
+  else
+      case "$arch" in
+          386|amd64|arm|arm64|loong64|ppc64le|riscv64|s390x) buildmode=-buildmode=pie ;;
+      esac
   fi
-
-  set -x
-  CGO_ENABLED=1 make RUNC_BUILDTAGS="-libpathrs" "$target"
-  xx-verify $verify_flags runc
-  mkdir /build
-  mv runc /build/
+  CGO_ENABLED=1 xx-go build -mod=readonly -trimpath $buildmode -tags "$tags" -ldflags "$ldflags" -o /build/runc github.com/opencontainers/runc
+  xx-verify $verify_flags /build/runc
 EOT
 
 FROM runc-build AS runc-linux
@@ -303,8 +281,7 @@ FROM base AS tini-src
 WORKDIR /usr/src/tini
 # TINI_VERSION specifies the version of tini (docker-init) to build. This
 # binary is used when starting containers with the `--init` option.
-ARG TINI_VERSION=v0.19.0
-ADD https://github.com/krallin/tini.git?ref=${TINI_VERSION}&keep-git-dir=1 .
+ADD https://github.com/krallin/tini.git?ref=v0.19.0&checksum=de40ad007797e0dcd8b7126f27bb87401d224240&keep-git-dir=1 .
 
 FROM base AS tini-build
 WORKDIR /go/src/github.com/krallin/tini
@@ -373,8 +350,6 @@ FROM rootlesskit-${TARGETOS} AS rootlesskit
 
 FROM base AS crun
 # CRUN_VERSION is the version of crun to install in the dev-container.
-# renovate: datasource=github-tags depName=containers/crun
-ARG CRUN_VERSION=1.31
 RUN --mount=type=cache,sharing=locked,id=moby-crun-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-crun-aptcache,target=/var/cache/apt \
         apt-get update && apt-get install -y --no-install-recommends \
@@ -391,7 +366,7 @@ RUN --mount=type=cache,sharing=locked,id=moby-crun-aptlib,target=/var/lib/apt \
             python3 \
             ;
 WORKDIR /tmp/crun-build
-ADD https://github.com/containers/crun.git?ref=${CRUN_VERSION}&keep-git-dir=1 .
+ADD https://github.com/containers/crun.git?ref=1.31&checksum=a84965e1278d08d6c75d5b8a41a3e72a7a11fa5b&keep-git-dir=1 .
 RUN ./autogen.sh && \
     ./configure --bindir=/build && \
     make -j install
@@ -399,8 +374,7 @@ RUN ./autogen.sh && \
 # containerutility
 FROM base AS containerutil-src
 WORKDIR /usr/src/containerutil
-ARG CONTAINERUTILITY_VERSION=aa1ba87e99b68e0113bd27ec26c60b88f9d4ccd9
-ADD https://github.com/docker-archive/windows-container-utility.git?commit=${CONTAINERUTILITY_VERSION}&keep-git-dir=1 .
+ADD https://github.com/docker-archive/windows-container-utility.git?ref=aa1ba87e99b68e0113bd27ec26c60b88f9d4ccd9&checksum=aa1ba87e99b68e0113bd27ec26c60b88f9d4ccd9&keep-git-dir=1 .
 
 FROM base AS containerutil-build
 WORKDIR /usr/src/containerutil
@@ -433,11 +407,6 @@ COPY --link --from=gowinres      /build/ /usr/local/bin/
 COPY --link --from=tini          /build/ /usr/local/bin/
 COPY --link --from=registry      /build/ /usr/local/bin/
 
-# Skip the CRIU stage for now, as the opensuse package repository is sometimes
-# unstable, and we're currently not using it in CI.
-#
-# FIXME(thaJeztah): re-enable this stage when https://github.com/moby/moby/issues/38963 is resolved (see https://github.com/moby/moby/pull/38984)
-# COPY --link --from=criu          /build/ /usr/local/bin/
 COPY --link --from=gotestsum     /build/ /usr/local/bin/
 COPY --link --from=golangci_lint /build/ /usr/local/bin/
 COPY --link --from=shfmt         /build/ /usr/local/bin/
