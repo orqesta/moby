@@ -269,18 +269,21 @@ jobs:
         id: setup-otel
         run: |
           New-Item -ItemType Directory -Force -Path bundles -ErrorAction Continue
-          Start-Process "msiexec" -ArgumentList "/i",
-              "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v$($Env:OTEL_COLLECTOR_VERSION)/otelcol_$($Env:OTEL_COLLECTOR_VERSION)_windows_x64.msi",
+          $msi = Join-Path $env:RUNNER_TEMP 'otelcol_0.144.0_windows_x64.msi'
+          try {
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.144.0/otelcol_0.144.0_windows_x64.msi' -OutFile $msi
+            if ((Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant() -ne '9814315c60c6f0760cdae0fafecd90db1354141efdac2a6a1b756abd88fdfb04') { throw 'OpenTelemetry Collector checksum mismatch' }
+            $installer = Start-Process "msiexec" -ArgumentList "/i",
+              "`"$msi`"",
               "/qn", "/l*v", "$(Join-Path (Get-Location) "bundles/otelcol-install.log")",
               "COLLECTOR_SVC_ARGS=`"--config=`"`"file:$(Join-Path (Get-Location) "otelcol-ci-config.yml")`"`" --config=`"`"yaml:exporters::file::path: $(Join-Path (Get-Location) "bundles/otel-trace.jsonl")`"`"`"" `
-              -NoNewWindow -Wait
+              -NoNewWindow -Wait -PassThru
+            if ($installer.ExitCode -ne 0) { throw "OpenTelemetry Collector installation failed: $($installer.ExitCode)" }
+          } finally {
+            Remove-Item -Force $msi -ErrorAction SilentlyContinue
+          }
           @("OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318", "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf") | Out-File -FilePath $Env:GITHUB_ENV -Encoding utf-8 -Append
         shell: pwsh
-        env:
-          # The collector is set up on Linux through the setup-tracing action.
-          # If you update the collector here, don't forget to update the version
-          # set in .github/actions/setup-tracing/action.yml.
-          OTEL_COLLECTOR_VERSION: "0.144.0"
       -
         name: Env
         run: |

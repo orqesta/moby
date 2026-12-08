@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 ARG GO_VERSION=1.27.4
-ARG BASE_DEBIAN_DISTRO=trixie
 
 # External executables and cross-compilation helpers are fixed below.
 

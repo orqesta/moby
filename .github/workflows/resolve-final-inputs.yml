@@ -107,3 +107,17 @@ jobs:
               print(f"{name}=={version}" + "".join(f" --hash=sha256:{h}" for h in hashes))
           print("--- END REQUIREMENTS LOCK ---")
           PY
+  resolve-images:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - redocly/redoc:v2.5.3
+          - otel/opentelemetry-collector-contrib:0.144.0
+    steps:
+      - name: Read immutable OCI manifest
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker buildx imagetools inspect "$IMAGE"
