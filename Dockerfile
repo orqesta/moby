@@ -145,25 +145,17 @@ RUN --mount=type=cache,target=/go/pkg/mod \
   fi
 EOT
 
-# The Windows shim version is selected by containerd's verified dependency
-# graph. Build it as the authenticated upstream Go module, not a Git checkout.
+# Build the Windows shim using its own committed native tool module.
 FROM base AS runhcs-build
 WORKDIR /usr/src/moby-tool
-COPY tools/containerd/go.mod tools/containerd/go.sum ./
+COPY tools/runhcs/go.mod tools/runhcs/go.sum ./
 ARG TARGETPLATFORM
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=runhcs-build-$TARGETPLATFORM <<EOT
   set -ex
   go mod download
   go mod verify
-  module_dir=$(go list -m -f '{{.Dir}}' github.com/Microsoft/hcsshim)
-  test -n "$module_dir"
-  test -f "$module_dir/go.mod"
-  test -f "$module_dir/go.sum"
-  cd "$module_dir"
-  go mod download
-  go mod verify
-  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/containerd-shim-runhcs-v1.exe ./cmd/containerd-shim-runhcs-v1
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/containerd-shim-runhcs-v1.exe github.com/Microsoft/hcsshim/cmd/containerd-shim-runhcs-v1
   xx-verify --static /build/containerd-shim-runhcs-v1.exe
 EOT
 

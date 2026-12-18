@@ -1,4 +1,4 @@
-# Build Windows runtime executables from the same verified Go module as Linux.
+# Build Windows runtime executables from the same verified Go modules as the cross-build.
 $ErrorActionPreference = 'Stop'
 $env:CGO_ENABLED = '0'
 $moduleDir = 'C:/moby-tools/containerd'
@@ -16,19 +16,17 @@ try {
         & go build -mod=readonly -trimpath -tags $tags -ldflags $ldflags -o "$binDir/$command.exe" "github.com/containerd/containerd/v2/cmd/$command"
         if ($LASTEXITCODE -ne 0) { throw "Failed to build $command" }
     }
-    $shimDir = & go list -m -f '{{.Dir}}' github.com/Microsoft/hcsshim
-    if ($LASTEXITCODE -ne 0 -or -not $shimDir) { throw 'hcsshim module unavailable' }
-    Push-Location $shimDir
-    try {
-        & go mod download
-        if ($LASTEXITCODE -ne 0) { throw 'hcsshim module download failed' }
-        & go mod verify
-        if ($LASTEXITCODE -ne 0) { throw 'hcsshim module verification failed' }
-        & go build -mod=readonly -trimpath -o "$binDir/containerd-shim-runhcs-v1.exe" ./cmd/containerd-shim-runhcs-v1
-        if ($LASTEXITCODE -ne 0) { throw 'Failed to build runhcs' }
-    } finally {
-        Pop-Location
-    }
+} finally {
+    Pop-Location
+}
+Push-Location 'C:/moby-tools/runhcs'
+try {
+    & go mod download
+    if ($LASTEXITCODE -ne 0) { throw 'runhcs module download failed' }
+    & go mod verify
+    if ($LASTEXITCODE -ne 0) { throw 'runhcs module verification failed' }
+    & go build -mod=readonly -trimpath -o "$binDir/containerd-shim-runhcs-v1.exe" github.com/Microsoft/hcsshim/cmd/containerd-shim-runhcs-v1
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to build runhcs' }
 } finally {
     Pop-Location
 }

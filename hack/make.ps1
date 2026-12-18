@@ -524,6 +524,7 @@ Try {
             try {
                 $archive = Join-Path $tempDir 'docker.zip'
                 Invoke-WebRequest -UseBasicParsing -Uri $cliUrl -OutFile $archive
+                if ((Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant() -ne 'f2fb3abbcb30f5b31523d0a7bea76ee82facd79f7ef701b16231cc340a75b06d') { throw 'Docker CLI checksum mismatch' }
                 Add-Type -AssemblyName System.IO.Compression.FileSystem
                 $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
                 try {
@@ -533,7 +534,10 @@ Try {
                 } finally {
                     $zip.Dispose()
                 }
-                Invoke-WebRequest -UseBasicParsing -Uri $buildxUrl -OutFile "$PWD\bundles\docker-buildx.exe"
+                $buildx = Join-Path $tempDir 'docker-buildx.exe'
+                Invoke-WebRequest -UseBasicParsing -Uri $buildxUrl -OutFile $buildx
+                if ((Get-FileHash -Algorithm SHA256 $buildx).Hash.ToLowerInvariant() -ne 'b51a432f9013fe9b506e34df9eb4e3d2464350ddf792d579ce07f36cc57cb743') { throw 'Docker Buildx checksum mismatch' }
+                Move-Item -Force $buildx "$PWD\bundles\docker-buildx.exe"
             } finally {
                 Remove-Item -Recurse -Force $tempDir
             }

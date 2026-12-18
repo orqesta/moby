@@ -26,9 +26,16 @@ on:
         default: external
 
 env:
+  GOWORK: "off"
+  GOFLAGS: -mod=readonly
+  GOTOOLCHAIN: local
+  GOPROXY: https://proxy.golang.org
+  GOSUMDB: sum.golang.org
+  GOPRIVATE: ""
+  GONOPROXY: none
+  GONOSUMDB: none
+  GOINSECURE: ""
   GO_VERSION: "1.27.4"
-  GOTESTLIST_VERSION: v0.3.1
-  TESTSTAT_VERSION: v0.1.25
   WINDOWS_BASE_IMAGE: mcr.microsoft.com/windows/servercore
   WINDOWS_BASE_TAG_2022: ltsc2022@sha256:f1a914079973258061ddbc95a9af579eab2ee252a6fddb254b1be5d769761acd
   WINDOWS_BASE_TAG_2025: ltsc2025@sha256:a43c2d41a3d6e940dec865731e2f5db5c3e03f705f5300ef0b5817d3e01ecfb1
@@ -174,6 +181,9 @@ jobs:
       - unit-test
     steps:
       -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      -
         name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -188,7 +198,9 @@ jobs:
       -
         name: Install teststat
         run: |
-          go install github.com/vearutop/teststat@${{ env.TESTSTAT_VERSION }}
+          go -C tools/teststat mod download
+          go -C tools/teststat mod verify
+          go -C tools/teststat install -mod=readonly github.com/vearutop/teststat
       -
         name: Create summary
         run: |
@@ -213,8 +225,10 @@ jobs:
           cache: false
       -
         name: Install gotestlist
-        run:
-          go install github.com/crazy-max/gotestlist/cmd/gotestlist@${{ env.GOTESTLIST_VERSION }}
+        run: |
+          go -C tools/gotestlist mod download
+          go -C tools/gotestlist mod verify
+          go -C tools/gotestlist install -mod=readonly github.com/crazy-max/gotestlist/cmd/gotestlist
       -
         name: Create matrix
         id: tests
@@ -444,6 +458,9 @@ jobs:
             runtime: builtin
     steps:
       -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      -
         name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -459,7 +476,9 @@ jobs:
       -
         name: Install teststat
         run: |
-          go install github.com/vearutop/teststat@${{ env.TESTSTAT_VERSION }}
+          go -C tools/teststat mod download
+          go -C tools/teststat mod verify
+          go -C tools/teststat install -mod=readonly github.com/vearutop/teststat
       -
         name: Create summary
         run: |

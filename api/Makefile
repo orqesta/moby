@@ -50,7 +50,7 @@ swagger-docs: ## preview the API documentation
 		-e 'REDOC_OPTIONS=hide-hostname="true" lazy-rendering' \
 		-e SPEC_URL="swagger/openapi.yaml" \
 		-p $(SWAGGER_DOCS_PORT):80 \
-		redocly/redoc:v2.5.3
+		redocly/redoc:v2.5.3@sha256:2e26bb660574c9b85eacd8e67b4e7a78641f5b63252859450688aeec6d918807
 
 .PHONY: validate-swagger
 validate-swagger: build ## validate OpenAPI and the generated Swagger specification

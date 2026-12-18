@@ -19,13 +19,13 @@ The project's existing CI also performs platform-specific builds and validation.
 
 ## Runtime and system build inputs
 
-Containerd, ctr, the Linux runc shim and runc are compiled from the checked-in native tool modules in `tools/containerd` and `tools/runc`. The Windows runhcs shim is built using the verified hcsshim module selected by containerd, with that upstream module's own Go manifests. All Go builds use the public module proxy and checksum database with read-only manifests.
+Containerd, ctr, the Linux runc shim and runc are compiled from the checked-in native tool modules in `tools/containerd` and `tools/runc`. The Windows runhcs shim is built from its independent checked-in `tools/runhcs` module, using the hcsshim version selected by containerd. Reporting tools, the test registry and buildctl likewise use independent checked-in tool modules. All Go builds use the public module proxy and checksum database with read-only manifests.
 
 The main Linux build and frozen-image preparation use the same dated, signed Debian Snapshot source as Protobuf generation. Non-Go source dependencies (Tini, crun and Windows container utility) are built at immutable Git commits verified by the Dockerfile frontend. Unused CRIU acquisition, legacy installers and the alternative simple Dockerfile have been removed; the supported development build is the main Dockerfile's `dev` target.
 
-The Windows development image uses the pinned Server Core images and the same containerd module and hcsshim source as the cross-build. The Windows CLI and Buildx are official, exact-version executables. The compiler source archives use a fixed commit. The validation workflow transfers its built development image as a required artifact rather than silently rebuilding after a cache miss. BuildKit tests select the commit derived from the root module and request read-only Go dependency resolution.
+The Windows development image uses the pinned Server Core images and the same containerd and runhcs tool modules as the cross-build. The Windows CLI and Buildx are official, exact-version executables. Downloads of Git, Go, the compiler archives, CLI and Buildx are verified against committed SHA-256 values before use. The validation workflow transfers its built development image as a required artifact rather than silently rebuilding after a cache miss. BuildKit tests select the commit derived from the root module and request read-only Go dependency resolution.
 
-The OpenAPI image pins the complete Python package version set observed in the validated API workflow and its Alpine packages. The remaining archive hashes and reporting-tool module checksums must be integrated before acceptance; no checksum is synthesized or guessed.
+The OpenAPI image pins the complete Python package version set observed in the validated API workflow, verifies distribution hashes with pip, and pins its Alpine packages. Redoc and the Linux OpenTelemetry collector use immutable OCI digests.
 
 ## SwarmKit integration
 

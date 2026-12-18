@@ -38,7 +38,7 @@ RUN apk add --no-cache \
 # OpenAPI validation uses the complete, previously validated Python dependency set.
 COPY api/requirements.txt /tmp/openapi-requirements.txt
 RUN python3 -m venv /opt/openapi && \
-    /opt/openapi/bin/pip install --no-cache-dir --no-deps -r /tmp/openapi-requirements.txt && \
+    /opt/openapi/bin/pip install --require-hashes --no-cache-dir --no-deps -r /tmp/openapi-requirements.txt && \
     /opt/openapi/bin/pip check && \
     rm /tmp/openapi-requirements.txt
 ENV PATH="/opt/openapi/bin:${PATH}"
