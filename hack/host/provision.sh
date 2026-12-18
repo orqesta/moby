@@ -15,7 +15,14 @@ if command -v dnf > /dev/null 2>&1; then
 	dnf -q -y install "${packages[@]}"
 elif command -v zypper > /dev/null 2>&1; then
 	packages+=(git-core iproute2 procps shadow netcat-openbsd)
-	zypper -q --non-interactive install --no-recommends "${packages[@]}"
+	# CI uses a single HTTPS Tumbleweed OSS mirror, listed by openSUSE.
+	# Avoid mixing metadata and package files from geographically redirected
+	# mirrors while a rolling-release snapshot is being synchronized.
+	# These are disposable test guests; do not alter signature verification.
+	zypper --non-interactive modifyrepo --disable --all
+	zypper --non-interactive addrepo --no-refresh https://ftp.gwdg.de/pub/opensuse/tumbleweed/repo/oss/ moby-test-oss
+	zypper --non-interactive refresh moby-test-oss
+	zypper --non-interactive --no-refresh install --no-recommends --repo moby-test-oss "${packages[@]}"
 else
 	echo "Unsupported distribution: neither dnf nor zypper was found" >&2
 	exit 1

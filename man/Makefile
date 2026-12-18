@@ -3,11 +3,17 @@ mandir = $(prefix)/man
 INSTALL = install
 INSTALL_DATA = ${INSTALL} -m 644
 
-# By default, the man pages are generated using go-md2man built with Go Modules.
-# This behavior can be overridden by
-# setting the GO_MD2MAN variable to the name/path of an existing go-md2man
-# binary.
-GO_MD2MAN ?= .build/go-md2man
+# Use Go's native tool directive; the executable lives in the Go build cache.
+export GOWORK := off
+export GOFLAGS := -mod=readonly
+export GOTOOLCHAIN := local
+export GOPROXY := https://proxy.golang.org
+export GOSUMDB := sum.golang.org
+export GOPRIVATE :=
+export GONOPROXY := none
+export GONOSUMDB := none
+export GOINSECURE :=
+.DEFAULT_GOAL := all
 
 ALL_PAGES := $(wildcard *.*.md)
 
@@ -20,8 +26,8 @@ sections := $(sort $(foreach page,$(ALL_PAGES:.md=),$(call man_section,$(page)))
 # Dynamically generate pattern rules for each manual section
 # so make knows how to build a target like man8/dockerd.8.
 define MANPAGE_template
-man$(1)/%.$(1): %.$(1).md $(if $(findstring file,$(origin GO_MD2MAN)),$(GO_MD2MAN)) | man$(1)
-	$(GO_MD2MAN) -in $$< -out $$@
+man$(1)/%.$(1): %.$(1).md go.mod go.sum | man$(1)
+	go tool go-md2man -in $< -out $@
 endef
 $(foreach sec,$(sections),$(eval $(call MANPAGE_template,$(sec))))
 
@@ -31,7 +37,7 @@ all: $(foreach page,$(ALL_PAGES:.md=),man$(call man_section,$(page))/$(page))
 # Target for creating the man{1..8} directories as needed.
 .PRECIOUS: man%
 man%:
-	-mkdir $@
+	mkdir -p $@
 
 .PHONY: install
 install: all
@@ -41,9 +47,6 @@ install: all
 		$(INSTALL_DATA) man$$sec/* $(DESTDIR)$(mandir)/man$$sec; \
 	done
 
-.build/go-md2man: go.mod go.sum
-	go build -mod=readonly -o $@ github.com/cpuguy83/go-md2man/v2
-
 .PHONY: clean
 clean:
-	rm -r man* .build
+	rm -rf $(foreach sec,$(sections),man$(sec))
