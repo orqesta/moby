@@ -206,8 +206,13 @@ RUN `
 # Make PowerShell the default entrypoint
 ENTRYPOINT ["powershell.exe"]
 
-# Set the working directory to the location of the sources
+# Resolve the engine module after provisioning the system toolchain.
+# The local api and client replacements are part of the same source tree.
 WORKDIR /usr/src/moby
+COPY go.mod go.sum ./
+COPY api/go.mod api/go.sum ./api/
+COPY client/go.mod client/go.sum ./client/
+RUN & go mod download; if ($LASTEXITCODE -ne 0) { throw 'engine module download failed' }; `
+    & go mod verify; if ($LASTEXITCODE -ne 0) { throw 'engine module verification failed' }
 
-# Copy the sources into the container
 COPY . .

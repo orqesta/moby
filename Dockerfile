@@ -47,6 +47,31 @@ ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
     GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
 
 
+# Prepare native build prerequisites independently of Go module resolution.
+# These stages are shared only by consumers that actually need the packages.
+FROM base AS native-compiler
+ARG TARGETPLATFORM
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install -y --no-install-recommends \
+            gcc \
+            pkg-config
+
+FROM native-compiler AS native-libc
+ARG TARGETPLATFORM
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install -y --no-install-recommends \
+            libc6-dev \
+            linux-libc-dev
+
+FROM native-libc AS native-seccomp
+ARG TARGETPLATFORM
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install -y --no-install-recommends \
+            libseccomp-dev
+
 # registry
 FROM distribution/distribution:3.1.2@sha256:d106962e6fe3fa69c178cec77eeeee5edb626b8df6535b7bd6b95e658a0a5ca9 AS registry
 RUN mkdir /build && mv /bin/registry /build/registry
@@ -105,15 +130,10 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 EOT
 
 # containerd and its Linux shim are Go commands with their own locked module.
-FROM base AS containerd-build
+FROM native-compiler AS containerd-build
 WORKDIR /usr/src/moby-tool
 COPY tools/containerd/go.mod tools/containerd/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-containerd-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-containerd-aptcache,target=/var/cache/apt \
-        apt-get update && xx-apt-get install -y --no-install-recommends \
-            gcc \
-            pkg-config
 ARG DOCKER_STATIC
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=containerd-build-$TARGETPLATFORM <<EOT
@@ -219,18 +239,10 @@ COPY --from=dockercli-integration-release /usr/local/bin/docker /build/docker
 RUN /build/docker --version
 
 # runc uses the verified command module, with the upstream Linux build tags.
-FROM base AS runc-build
+FROM native-seccomp AS runc-build
 WORKDIR /usr/src/moby-tool
 COPY tools/runc/go.mod tools/runc/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-runc-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-runc-aptcache,target=/var/cache/apt \
-        apt-get update && xx-apt-get install -y --no-install-recommends \
-            gcc \
-            libc6-dev \
-            linux-libc-dev \
-            libseccomp-dev \
-            pkg-config
 ARG DOCKER_STATIC
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=runc-build-$TARGETPLATFORM <<EOT
@@ -274,21 +286,12 @@ WORKDIR /usr/src/tini
 # binary is used when starting containers with the `--init` option.
 ADD https://github.com/krallin/tini.git?ref=v0.19.0&checksum=de40ad007797e0dcd8b7126f27bb87401d224240&keep-git-dir=1 .
 
-FROM base AS tini-build
-WORKDIR /go/src/github.com/krallin/tini
-RUN --mount=type=cache,sharing=locked,id=moby-tini-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-tini-aptcache,target=/var/cache/apt \
+FROM native-libc AS tini-build
+WORKDIR /usr/src/tini
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
         apt-get update && apt-get install -y --no-install-recommends cmake
-ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-tini-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-tini-aptcache,target=/var/cache/apt \
-        xx-apt-get install -y --no-install-recommends \
-            gcc \
-            libc6-dev \
-            linux-libc-dev \
-            pkg-config
-RUN --mount=from=tini-src,src=/usr/src/tini,rw \
-    --mount=type=cache,target=/root/.cache/go-build,id=tini-build-$TARGETPLATFORM <<EOT
+RUN --mount=from=tini-src,src=/usr/src/tini,rw <<EOT
   set -ex
   CC=$(xx-info)-gcc cmake .
   make tini-static
@@ -302,17 +305,10 @@ FROM binary-dummy AS tini-windows
 FROM tini-${TARGETOS} AS tini
 
 # rootlesskit
-FROM base AS rootlesskit-build
+FROM native-libc AS rootlesskit-build
 WORKDIR /usr/src/moby-tool
 COPY tools/rootlesskit/go.mod tools/rootlesskit/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-rootlesskit-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-rootlesskit-aptcache,target=/var/cache/apt \
-        apt-get update && xx-apt-get install -y --no-install-recommends \
-            gcc \
-            libc6-dev \
-            linux-libc-dev \
-            pkg-config
 ARG DOCKER_STATIC
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=rootlesskit-build-$TARGETPLATFORM <<EOT
@@ -367,16 +363,15 @@ FROM base AS containerutil-src
 WORKDIR /usr/src/containerutil
 ADD https://github.com/docker-archive/windows-container-utility.git?ref=aa1ba87e99b68e0113bd27ec26c60b88f9d4ccd9&checksum=aa1ba87e99b68e0113bd27ec26c60b88f9d4ccd9&keep-git-dir=1 .
 
-FROM base AS containerutil-build
+FROM native-compiler AS containerutil-build
 WORKDIR /usr/src/containerutil
 ARG TARGETPLATFORM
-RUN xx-apt-get install -y --no-install-recommends \
-        gcc \
-        g++ \
-        libc6-dev \
-        pkg-config
-RUN --mount=from=containerutil-src,src=/usr/src/containerutil,rw \
-    --mount=type=cache,target=/root/.cache/go-build,id=containerutil-build-$TARGETPLATFORM <<EOT
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install -y --no-install-recommends \
+            g++ \
+            libc6-dev
+RUN --mount=from=containerutil-src,src=/usr/src/containerutil,rw <<EOT
   set -ex
   CC="$(xx-info)-gcc" CXX="$(xx-info)-g++" make
   xx-verify --static containerutility.exe
@@ -499,28 +494,27 @@ COPY --link --from=dockercli             /build/ /usr/local/cli
 COPY --link --from=dockercli             /completion.bash /etc/bash_completion.d/docker
 COPY --link --from=dockercli-integration /build/ /usr/local/cli-integration
 
-FROM base AS build
-COPY --from=gowinres /build/ /usr/local/bin/
-WORKDIR /usr/src/moby
-ENV CGO_ENABLED=1
-RUN --mount=type=cache,sharing=locked,id=moby-build-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-build-aptcache,target=/var/cache/apt \
+# Complete the engine's native environment before resolving Go modules.
+FROM native-seccomp AS native-engine
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
         apt-get update && apt-get install --no-install-recommends -y \
             clang \
             lld \
             llvm \
             icoutils
 ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-build-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-build-aptcache,target=/var/cache/apt \
-        xx-apt-get install --no-install-recommends -y \
-            gcc \
-            libc6-dev \
-            linux-libc-dev \
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install --no-install-recommends -y \
             libnftables-dev \
-            libseccomp-dev \
-            libsystemd-dev \
-            pkg-config
+            libsystemd-dev
+
+FROM native-engine AS build
+COPY --from=gowinres /build/ /usr/local/bin/
+WORKDIR /usr/src/moby
+ENV CGO_ENABLED=1
+ARG TARGETPLATFORM
 ARG DOCKER_BUILDTAGS
 ARG DOCKER_DEBUG
 ARG DOCKER_GITCOMMIT=HEAD
@@ -542,8 +536,12 @@ RUN <<EOT
   fi
 EOT
 RUN --mount=type=bind,target=.,rw \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=moby-build-$TARGETPLATFORM <<EOT
   set -e
+
+  go mod download
+  go mod verify
 
   target=dynbinary
   verify_flags=
