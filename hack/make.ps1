@@ -17,7 +17,7 @@
              development and Windows to Windows CI.
 
              Usage Examples (run from repo root):
-                "hack\make.ps1 -Client" to build docker.exe client 64-bit binary (remote repo)
+                "hack\make.ps1 -Client" to copy the provisioned 64-bit client binaries
                 "hack\make.ps1 -TestUnit" to run unit tests
                 "hack\make.ps1 -Daemon -TestUnit" to build the daemon and run unit tests
                 "hack\make.ps1 -All" to run everything this script knows about that can run in a container
@@ -25,7 +25,7 @@
                 "hack\make.ps1 -Binary" shortcut to -Client and -Daemon
 
 .PARAMETER Client
-     Builds the client binaries.
+     Copies the client binaries provisioned by build/windows-client.ps1.
 
 .PARAMETER Daemon
      Builds the daemon binary.
@@ -516,30 +516,14 @@ Try {
         # Perform the actual build
         if ($Daemon) { Execute-Build "daemon" "daemon" "dockerd" $ldflags }
         if ($Client) {
-            # CLI and Buildx are official external executables, not Go libraries.
-            $cliUrl = 'https://download.docker.com/win/static/stable/x86_64/docker-25.0.5.zip'
-            $buildxUrl = 'https://github.com/docker/buildx/releases/download/v0.39.0/buildx-v0.39.0.windows-amd64.exe'
-            $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
-            New-Item -ItemType Directory $tempDir | Out-Null
-            try {
-                $archive = Join-Path $tempDir 'docker.zip'
-                Invoke-WebRequest -UseBasicParsing -Uri $cliUrl -OutFile $archive
-                if ((Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant() -ne 'f2fb3abbcb30f5b31523d0a7bea76ee82facd79f7ef701b16231cc340a75b06d') { throw 'Docker CLI checksum mismatch' }
-                Add-Type -AssemblyName System.IO.Compression.FileSystem
-                $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
-                try {
-                    $entry = $zip.Entries | Where-Object { $_.Name -eq 'docker.exe' }
-                    if (-not $entry) { throw "Cannot find docker.exe in $cliUrl" }
-                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$PWD\bundles\docker.exe", $true)
-                } finally {
-                    $zip.Dispose()
+            # Consume the official executables provisioned before compilation.
+            $clientDir = 'C:\moby-build-deps'
+            foreach ($binary in @('docker.exe', 'docker-buildx.exe')) {
+                $source = Join-Path $clientDir $binary
+                if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+                    throw "Missing $source. Provision the Windows client with build/windows-client.ps1 before building."
                 }
-                $buildx = Join-Path $tempDir 'docker-buildx.exe'
-                Invoke-WebRequest -UseBasicParsing -Uri $buildxUrl -OutFile $buildx
-                if ((Get-FileHash -Algorithm SHA256 $buildx).Hash.ToLowerInvariant() -ne 'b51a432f9013fe9b506e34df9eb4e3d2464350ddf792d579ce07f36cc57cb743') { throw 'Docker Buildx checksum mismatch' }
-                Move-Item -Force $buildx "$PWD\bundles\docker-buildx.exe"
-            } finally {
-                Remove-Item -Recurse -Force $tempDir
+                Copy-Item -LiteralPath $source -Destination (Join-Path $bundlesDir $binary) -Force
             }
         }
     }

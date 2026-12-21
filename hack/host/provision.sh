@@ -25,11 +25,11 @@ almalinux)
 opensuse-tumbleweed)
 	[[ "$VERSION_ID" =~ ^[0-9]{8}$ ]]
 	packages+=(git-core iproute2 procps shadow netcat-openbsd)
-	# Use only the signed repository belonging to this guest image.
-	# A missing snapshot must fail; never silently switch to another release.
+	# The rolling compatibility lane uses the signed distribution repository.
+	# Use one official mirror to avoid inconsistent redirected metadata.
 	zypper --non-interactive modifyrepo --disable --all
 	zypper --non-interactive addrepo --no-refresh \
-		"https://download.opensuse.org/history/$VERSION_ID/tumbleweed/repo/oss/" moby-test-oss
+		https://ftp.gwdg.de/pub/opensuse/tumbleweed/repo/oss/ moby-test-oss
 	zypper --non-interactive refresh moby-test-oss
 	zypper --non-interactive --no-refresh install --no-recommends --repo moby-test-oss "${packages[@]}"
 	;;

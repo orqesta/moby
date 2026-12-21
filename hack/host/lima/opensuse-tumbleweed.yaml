@@ -1,5 +1,5 @@
 # Rolling-release compatibility fixture: do not cache this mutable image
-# across workflow runs. Provision RPMs from the guest's exact snapshot.
+# across workflow runs. Provision OS packages with the native package manager.
 minimumLimaVersion: 2.0.0
 base: template:_default/mounts
 images:

@@ -60,4 +60,4 @@ FROM base AS dev
 COPY --from=swagger /go/bin/swagger /usr/local/bin/swagger
 WORKDIR /go/src/github.com/moby/moby/api
 COPY api/scripts/swagger-spec/go.mod api/scripts/swagger-spec/go.sum ./scripts/swagger-spec/
-RUN cd scripts/swagger-spec && go mod download
+RUN cd scripts/swagger-spec && go mod download && go mod verify
