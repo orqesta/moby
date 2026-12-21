@@ -34,10 +34,10 @@ jobs:
         include:
           # EL 8 is used for running the tests with cgroup v1.
           # Do not upgrade this to EL 9 until formally deprecating the cgroup v1 support.
-          - template: template:almalinux-8
+          - template: almalinux-8
           # openSUSE Tumbleweed is a rolling release, and provides coverage for
           # a recent kernel and SELinux in enforcing mode
-          - template: template:experimental/opensuse-tumbleweed
+          - template: opensuse-tumbleweed
     with:
       template: ${{ matrix.template }}
       # To minimize CI time the whole test suite takes, focus on a subset of

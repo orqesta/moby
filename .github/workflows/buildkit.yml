@@ -75,7 +75,7 @@ jobs:
       - build-linux
     env:
       TEST_IMAGE_BUILD: "0"
-      TEST_IMAGE_ID: "buildkit-tests"
+      TEST_IMAGE_NAME: "buildkit-tests"
     strategy:
       fail-fast: false
       matrix:
@@ -117,9 +117,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
       -
-        name: BuildKit ref
-        env:
-          GH_TOKEN: ${{ github.token }}
+        name: Verify BuildKit test source lock
         run: |
           ./hack/buildkit-ref >> "$GITHUB_ENV"
         working-directory: moby
@@ -154,6 +152,8 @@ jobs:
           docker version
           docker info
       -
+        # This is the external BuildKit integration-test fixture, not a Moby
+        # build dependency. Use the exact locked upstream checkout without edits.
         name: Build test image
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
@@ -162,7 +162,7 @@ jobs:
           source: ./buildkit
           targets: integration-tests
           set: |
-            *.output=type=docker,name=${{ env.TEST_IMAGE_ID }}
+            *.output=type=docker,name=${{ env.TEST_IMAGE_NAME }}
       -
         name: Test
         run: |
@@ -233,19 +233,6 @@ jobs:
           go -C tools/registry install -mod=readonly github.com/distribution/distribution/v3/cmd/registry
           if ($LASTEXITCODE -ne 0) { throw 'registry build failed' }
 
-      - name: BuildKit ref
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./hack/buildkit-ref >> "$GITHUB_ENV"
-
-      - name: Checkout BuildKit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ env.BUILDKIT_REPO }}
-          ref: ${{ env.BUILDKIT_REF }}
-          path: buildkit
-
       - name: Add buildctl to binaries
         shell: bash
         run: |
@@ -281,8 +268,6 @@ jobs:
     needs:
       - build-windows
     env:
-      TEST_IMAGE_BUILD: "0"
-      TEST_IMAGE_ID: "buildkit-tests"
       GOPATH: ${{ github.workspace }}\go
       GOBIN: ${{ github.workspace }}\go\bin
       BIN_OUT: ${{ github.workspace }}\out
@@ -350,10 +335,8 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
-      - name: BuildKit ref
+      - name: Verify BuildKit test source lock
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           ./hack/buildkit-ref >> "$GITHUB_ENV"
         working-directory: moby

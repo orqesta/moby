@@ -23,9 +23,17 @@ Containerd, ctr, the Linux runc shim and runc are compiled from the checked-in n
 
 The main Linux build and frozen-image preparation use the same dated, signed Debian Snapshot source as Protobuf generation. Non-Go source dependencies (Tini, crun and Windows container utility) are built at immutable Git commits verified by the Dockerfile frontend. Unused CRIU acquisition, legacy installers and the alternative simple Dockerfile have been removed; the supported development build is the main Dockerfile's `dev` target.
 
-The Windows development image uses the pinned Server Core images and the same containerd and runhcs tool modules as the cross-build. The Windows CLI and Buildx are official, exact-version executables. Downloads of Git, Go, the compiler archives, CLI and Buildx are verified against committed SHA-256 values before use. The validation workflow transfers its built development image as a required artifact rather than silently rebuilding after a cache miss. BuildKit tests select the commit derived from the root module and request read-only Go dependency resolution.
+The Windows development image uses the pinned Server Core images and the same containerd and runhcs tool modules as the cross-build. The Windows CLI and Buildx are official, exact-version executables. Downloads of Git, Go, the compiler archives, CLI and Buildx are verified against committed SHA-256 values before use. The validation workflow transfers its built development image as a required artifact rather than silently rebuilding after a cache miss. BuildKit tests check a committed source lock against the root module and the standalone buildctl tool module, and request read-only Go dependency resolution.
 
 The OpenAPI image pins the complete Python package version set observed in the validated API workflow, verifies distribution hashes with pip, and pins its Alpine packages. Redoc and the Linux OpenTelemetry collector use immutable OCI digests.
+
+## External integration-test fixtures
+
+BuildKit's Linux integration image and test harness are external test fixtures, not inputs to the Moby runtime build. The source checkout is locked to the full upstream commit in `build/buildkit-test.lock`; the Moby workflow does not modify it or copy its vendor tree into this repository. The upstream image itself still uses vendor-mode compilation and contains mutable tool and image inputs (including gocovmerge at latest). Its internal dependency migration is not complete. The Windows build consumes the standalone native tool modules without a redundant BuildKit checkout; Windows tests use the locked external suite.
+
+The VM workflow uses explicit Lima configurations. AlmaLinux 8.10 has one dated image with its SHA-256 digest and no latest-image fallback. The Tumbleweed lane deliberately follows the rolling distribution to retain recent-kernel and SELinux compatibility coverage; it does not reuse a persistent image cache and installs only from the signed historical repository matching the guest's snapshot. A missing snapshot is an error. Guest RPM versions and the kernel are recorded in the job log. AlmaLinux's enabled OS repositories are explicit and signed, but their RPM versions are not frozen; Tumbleweed's source image is not an immutable committed artifact. Full fixture reproducibility would require durable immutable storage for VM images and package snapshots, which this fork does not yet provision.
+
+The VM build receives the same read-only Go module policy as the host and development image across the sudo boundary. OS-specific packages and kernel settings are compatibility fixtures, not Go dependency acquisition alternatives.
 
 ## SwarmKit integration
 

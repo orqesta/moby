@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Resolve the exact BuildKit dependency selected by the root Go module.
+# Verify the external test source against the native Go module selections.
 set -euo pipefail
 
 export GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local
 export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
 export GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
 
-module=github.com/moby/buildkit
-path=$(go list -m -f '{{if .Replace}}{{.Replace.Path}}{{else}}{{.Path}}{{end}}' "$module")
-version=$(go list -m -f '{{if .Replace}}{{.Replace.Version}}{{else}}{{.Version}}{{end}}' "$module")
-[[ "$path" == github.com/* && -n "$version" ]]
-repo=${path#github.com/}
-ref=$version
-if [[ "$version" =~ -[0-9]{14}-([0-9a-f]{12})(\+incompatible)?$ ]]; then
-    ref=${BASH_REMATCH[1]}
-fi
-sha=$(gh api "repos/$repo/commits/$ref" --jq .sha)
-[[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-printf 'BUILDKIT_REPO=%s\nBUILDKIT_REF=%s\n' "$repo" "$sha"
+read -r locked_path locked_version locked_commit < build/buildkit-test.lock
+[[ "$locked_path" == github.com/moby/buildkit && "$locked_commit" =~ ^[0-9a-f]{40}$ ]]
+format='{{if .Replace}}{{.Replace.Path}} {{.Replace.Version}}{{else}}{{.Path}} {{.Version}}{{end}}'
+for module_dir in . tools/buildctl; do
+    selected=$(go -C "$module_dir" list -m -f "$format" github.com/moby/buildkit)
+    if [[ "$selected" != "$locked_path $locked_version" ]]; then
+        printf 'BuildKit test lock mismatch in %s: %s\n' "$module_dir" "$selected" >&2
+        exit 1
+    fi
+done
+
+printf 'BUILDKIT_REPO=%s\nBUILDKIT_REF=%s\n' "${locked_path#github.com/}" "$locked_commit"
