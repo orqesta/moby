@@ -1,0 +1,85 @@
+# One-time native module resolution. Remove after committing the verified manifests.
+name: Resolve Go-native tool modules
+on:
+  pull_request:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: buildx
+            package: github.com/docker/buildx/cmd/buildx
+            version: v0.39.0
+            cli: false
+          - name: compose
+            package: github.com/docker/compose/v5/cmd
+            version: v5.7.1
+            cli: false
+          - name: registry
+            package: github.com/distribution/distribution/v3/cmd/registry
+            version: v3.1.2
+            cli: false
+          - name: dockercli
+            package: github.com/docker/cli/cmd/docker
+            version: v29.9.3+incompatible
+            cli: true
+          - name: dockercli-integration
+            package: github.com/docker/cli/cmd/docker
+            version: v25.0.5+incompatible
+            cli: true
+    env:
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOPRIVATE: ""
+      GONOPROXY: none
+      GONOSUMDB: none
+      GOINSECURE: ""
+      TOOL_NAME: ${{ matrix.name }}
+      TOOL_PACKAGE: ${{ matrix.package }}
+      TOOL_VERSION: ${{ matrix.version }}
+      CLI: ${{ matrix.cli }}
+    steps:
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Resolve and verify module
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          cd "$tmp"
+          go mod init "github.com/moby/moby/v2/tools/$TOOL_NAME"
+          if [ "$CLI" = "true" ]; then
+            # The upstream release has no go.mod. Declare its published
+            # dependency versions in our own native module, without editing
+            # the downloaded source or copying its vendor tree.
+            go mod edit -require="github.com/docker/cli@$TOOL_VERSION"
+            upstream=$(go mod download -json "github.com/docker/cli@$TOOL_VERSION" | jq -er .Dir)
+            go mod edit -json "$upstream/vendor.mod" | jq -r '.Require[] | .Path + "@" + .Version' > "$tmp/upstream-requirements"
+            while IFS= read -r requirement; do
+              go mod edit -require="$requirement"
+            done < "$tmp/upstream-requirements"
+          fi
+          go get -tool "$TOOL_PACKAGE@$TOOL_VERSION"
+          go mod tidy
+          go mod download
+          go mod verify
+          go mod tidy -diff
+          echo '--- BEGIN GO.MOD ---'
+          cat go.mod
+          echo '--- END GO.MOD ---'
+          echo '--- BEGIN GO.SUM ---'
+          cat go.sum
+          echo '--- END GO.SUM ---'
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$tmp/tool" "$TOOL_PACKAGE"
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$tmp/tool.exe" "$TOOL_PACKAGE"
