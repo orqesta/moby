@@ -17,6 +17,14 @@ go test ./...
 
 The project's existing CI also performs platform-specific builds and validation. Ordinary compilation and tests do not require running dependency synchronization scripts or regenerating generated files.
 
+## Target dependency architecture
+
+The coexistence of Go modules, vendor trees, external executable downloads, Git checkouts and native toolchains is the structural problem being addressed. Native Go module manifests are the sole intended acquisition path for compatible Go libraries and build tools. A published binary or OCI image is not, on its own, a justification for bypassing Go Modules.
+
+The Dockerfile prepares a platform-specific system base with the required C/CGO compilers, headers and native libraries before Go module resolution and compilation. These system prerequisites are separate from the Go module graph. Go dependencies and Go tools must be resolved from committed manifests, checksums verified and compiled from source. Non-Go build-time generators are isolated, and non-Go runtime requirements are progressively removed where equivalent Go implementations are viable. No fallback acquisition paths, compatibility adapters or tracked temporary dependency artifacts are permitted.
+
+The following sections describe the current implementation rather than the completed target. Buildx, Compose and the Linux test registry have native Go modules but still include prebuilt acquisition paths in the current revision; they remain migration work. Docker CLI uses `vendor.mod` rather than a standard upstream `go.mod`, and requires a verified native-module integration or an explicitly justified temporary exception. This distinction must not become a permanent alternative dependency manager. External compatibility suites are not Moby runtime dependencies.
+
 ## Runtime and system build inputs
 
 Containerd, ctr, the Linux runc shim and runc are compiled from the checked-in native tool modules in `tools/containerd` and `tools/runc`. The Windows runhcs shim is built from its independent checked-in `tools/runhcs` module, using the hcsshim version selected by containerd. Reporting tools, the test registry and buildctl likewise use independent checked-in tool modules. All Go builds use the public module proxy and checksum database with read-only manifests.

@@ -102,4 +102,8 @@ license text.
 
 ## Orqesta integration
 
-See [Orqesta integration and build conventions](docs/orqesta-integration.md) for the fork-specific SwarmKit dependency, Go Modules setup, and current integration boundaries.
+This fork participates in [Orqesta's Go-first architecture](https://github.com/orqesta/orqesta#architecture-go-first-dependency-management). The inherited mix of Go modules, vendored dependencies, downloaded executables, external repositories, provisioning scripts and native compilers increases coupling, complicates updates and multiplies failure points. The aim is to eliminate competing Go dependency-resolution paths rather than simply consolidate the inherited download scripts.
+
+All compatible Go libraries and tools should be compiled from native module manifests and verified checksums. Dockerfile stages prepare the necessary platform base, C/CGO toolchain and system libraries before Go module resolution. Non-Go prerequisites are isolated to the extent possible; the longer-term direction is to replace them with Go implementations where feasible, without compromising compatibility or security.
+
+The migration is in progress. See [Orqesta integration and build conventions](docs/orqesta-integration.md) for the current implementation, remaining exceptions and fork-specific SwarmKit integration.
