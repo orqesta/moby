@@ -230,7 +230,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'registry module download failed' }
           go -C tools/registry mod verify
           if ($LASTEXITCODE -ne 0) { throw 'registry module verification failed' }
-          go -C tools/registry install -mod=readonly github.com/distribution/distribution/v3/cmd/registry
+          $env:CGO_ENABLED = '0'
+          go -C tools/registry install -mod=readonly -trimpath -ldflags '-s -w -X github.com/distribution/distribution/v3/version.version=3.1.2 -X github.com/distribution/distribution/v3/version.revision=3220848f15d9279c66a41aa0a257469e6aede1e9 -X github.com/distribution/distribution/v3/version.mainpkg=github.com/distribution/distribution/v3' github.com/distribution/distribution/v3/cmd/registry
           if ($LASTEXITCODE -ne 0) { throw 'registry build failed' }
 
       - name: Add buildctl to binaries

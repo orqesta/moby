@@ -32,6 +32,9 @@ jobs:
           - "tools/teststat"
           - "tools/gotestlist"
           - "tools/registry"
+          - "tools/buildx"
+          - "tools/compose"
+          - "tools/dockercli-integration"
           - "tools/buildctl"
           - "tools/runhcs"
     container:

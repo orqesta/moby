@@ -177,11 +177,9 @@ ENV GO_VERSION=${GO_VERSION} `
     GONOSUMDB=none `
     GOINSECURE=""
 
-# External executables and the system toolchain are provisioned before Go builds.
+# Provision the system toolchain before Go builds.
 COPY build/windows-toolchain.ps1 C:/moby-tools/windows-toolchain.ps1
 RUN & C:/moby-tools/windows-toolchain.ps1
-COPY build/windows-client.ps1 C:/moby-tools/windows-client.ps1
-RUN & C:/moby-tools/windows-client.ps1
 
 COPY tools/containerd/go.mod tools/containerd/go.sum C:/moby-tools/containerd/
 COPY tools/runhcs/go.mod tools/runhcs/go.sum C:/moby-tools/runhcs/

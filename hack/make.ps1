@@ -17,7 +17,7 @@
              development and Windows to Windows CI.
 
              Usage Examples (run from repo root):
-                "hack\make.ps1 -Client" to copy the provisioned 64-bit client binaries
+                "hack\make.ps1 -Client" to build the 64-bit client binaries from Go modules
                 "hack\make.ps1 -TestUnit" to run unit tests
                 "hack\make.ps1 -Daemon -TestUnit" to build the daemon and run unit tests
                 "hack\make.ps1 -All" to run everything this script knows about that can run in a container
@@ -25,7 +25,7 @@
                 "hack\make.ps1 -Binary" shortcut to -Client and -Daemon
 
 .PARAMETER Client
-     Copies the client binaries provisioned by build/windows-client.ps1.
+     Builds the client binaries from the committed Go tool modules.
 
 .PARAMETER Daemon
      Builds the daemon binary.
@@ -516,14 +516,34 @@ Try {
         # Perform the actual build
         if ($Daemon) { Execute-Build "daemon" "daemon" "dockerd" $ldflags }
         if ($Client) {
-            # Consume the official executables provisioned before compilation.
-            $clientDir = 'C:\moby-build-deps'
-            foreach ($binary in @('docker.exe', 'docker-buildx.exe')) {
-                $source = Join-Path $clientDir $binary
-                if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
-                    throw "Missing $source. Provision the Windows client with build/windows-client.ps1 before building."
+            # Build the same verified client modules used by Linux.
+            $previousCgo = $env:CGO_ENABLED
+            try {
+                $env:CGO_ENABLED = '0'
+                $clientTools = @(
+                    @{
+                        Module = 'tools/dockercli-integration'
+                        Package = 'github.com/docker/cli/cmd/docker'
+                        Binary = 'docker.exe'
+                        LinkFlags = '-s -w -X github.com/docker/cli/cli/version.Version=25.0.5 -X github.com/docker/cli/cli/version.GitCommit=5dc9bcc5b78ed23f12cdd68e4285ea1c216ce2a1'
+                    },
+                    @{
+                        Module = 'tools/buildx'
+                        Package = 'github.com/docker/buildx/cmd/buildx'
+                        Binary = 'docker-buildx.exe'
+                        LinkFlags = '-s -w -X github.com/docker/buildx/version.Version=v0.39.0 -X github.com/docker/buildx/version.Revision=360040a78d6113dc84e5d4dcdf0f438e1be7a41f -X github.com/docker/buildx/version.Package=github.com/docker/buildx'
+                    }
+                )
+                foreach ($tool in $clientTools) {
+                    & go -C $tool.Module mod download
+                    if ($LASTEXITCODE -ne 0) { throw "Module download failed: $($tool.Module)" }
+                    & go -C $tool.Module mod verify
+                    if ($LASTEXITCODE -ne 0) { throw "Module verification failed: $($tool.Module)" }
+                    & go -C $tool.Module build -mod=readonly -trimpath -ldflags $tool.LinkFlags -o (Join-Path $bundlesDir $tool.Binary) $tool.Package
+                    if ($LASTEXITCODE -ne 0) { throw "Client build failed: $($tool.Package)" }
                 }
-                Copy-Item -LiteralPath $source -Destination (Join-Path $bundlesDir $binary) -Force
+            } finally {
+                $env:CGO_ENABLED = $previousCgo
             }
         }
     }

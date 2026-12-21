@@ -73,8 +73,18 @@ RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt 
             libseccomp-dev
 
 # registry
-FROM distribution/distribution:3.1.2@sha256:d106962e6fe3fa69c178cec77eeeee5edb626b8df6535b7bd6b95e658a0a5ca9 AS registry
-RUN mkdir /build && mv /bin/registry /build/registry
+FROM base AS registry
+WORKDIR /usr/src/moby-tool
+COPY tools/registry/go.mod tools/registry/go.sum ./
+ARG TARGETPLATFORM
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=registry-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -ldflags '-s -w -X github.com/distribution/distribution/v3/version.version=3.1.2 -X github.com/distribution/distribution/v3/version.revision=3220848f15d9279c66a41aa0a257469e6aede1e9 -X github.com/distribution/distribution/v3/version.mainpkg=github.com/distribution/distribution/v3' -o /build/registry github.com/distribution/distribution/v3/cmd/registry
+  xx-verify --static /build/registry
+EOT
 
 # frozen-images
 # See also frozenImages in "testutil/environment/protect.go" (which needs to
@@ -225,18 +235,26 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build -mod=readonly -o /build/gopls golang.org/x/tools/gopls
 EOT
 
-# Docker CLI is an external executable, not a Go module: upstream intentionally
-# ships vendor.mod instead of go.mod. Consume its official release image.
+# CLI v29 lacks go.mod and its newer syntax cannot compile as a Go 1.16
+# legacy module. Keep this explicit acquisition path until migration is viable.
 FROM docker:29.9.3-cli@sha256:5a7af0dcb0e46c803efe9b45371dd21cb500e5b4453250394ac6f06d49b6e6f1 AS dockercli-release
-FROM docker:25.0.5-cli@sha256:9210050a84564f5f2df1dbbe6c0d1b28cd86a784a4b673612a449c6ecb9565f6 AS dockercli-integration-release
 
 FROM base AS dockercli
 COPY --from=dockercli-release /usr/local/bin/docker /build/docker
 RUN /build/docker --version && /build/docker completion bash > /completion.bash
 
 FROM base AS dockercli-integration
-COPY --from=dockercli-integration-release /usr/local/bin/docker /build/docker
-RUN /build/docker --version
+WORKDIR /usr/src/moby-tool
+COPY tools/dockercli-integration/go.mod tools/dockercli-integration/go.sum ./
+ARG TARGETPLATFORM
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=dockercli-integration-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -ldflags '-s -w -X github.com/docker/cli/cli/version.Version=25.0.5 -X github.com/docker/cli/cli/version.GitCommit=5dc9bcc5b78ed23f12cdd68e4285ea1c216ce2a1' -o /build/docker github.com/docker/cli/cmd/docker
+  xx-verify --static /build/docker
+EOT
 
 # runc uses the verified command module, with the upstream Linux build tags.
 FROM native-seccomp AS runc-build
@@ -383,8 +401,31 @@ FROM binary-dummy AS containerutil-linux
 FROM containerutil-build AS containerutil-windows-amd64
 FROM containerutil-windows-${TARGETARCH} AS containerutil-windows
 FROM containerutil-${TARGETOS} AS containerutil
-FROM docker/buildx-bin:0.39.0@sha256:aa2eb88bded47a9ea6f6eb88eb2db525ac55c3fa10b7e0d683035d5e4acc2050 AS buildx
-FROM docker/compose-bin:v5.7.1@sha256:6a6704a7ccbc45eb4cc7e5b71dba685e9bc23705c580430f15034b2b5e46ec2b AS compose
+FROM base AS buildx
+WORKDIR /usr/src/moby-tool
+COPY tools/buildx/go.mod tools/buildx/go.sum ./
+ARG TARGETPLATFORM
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=buildx-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -ldflags '-s -w -X github.com/docker/buildx/version.Version=v0.39.0 -X github.com/docker/buildx/version.Revision=360040a78d6113dc84e5d4dcdf0f438e1be7a41f -X github.com/docker/buildx/version.Package=github.com/docker/buildx' -o /buildx github.com/docker/buildx/cmd/buildx
+  xx-verify --static /buildx
+EOT
+
+FROM base AS compose
+WORKDIR /usr/src/moby-tool
+COPY tools/compose/go.mod tools/compose/go.sum ./
+ARG TARGETPLATFORM
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=compose-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -tags e2e -ldflags '-w -X github.com/docker/compose/v5/internal.Version=v5.7.1' -o /docker-compose github.com/docker/compose/v5/cmd
+  xx-verify --static /docker-compose
+EOT
 
 FROM base AS dev-systemd-false
 COPY --link --from=frozen-images /build/ /docker-frozen-images
