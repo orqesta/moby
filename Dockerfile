@@ -90,6 +90,8 @@ EOT
 # See also frozenImages in "testutil/environment/protect.go" (which needs to
 # be updated when adding images to this list)
 FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS frozen-images
+# Bootstrap HTTPS trust from the pinned toolchain image before using Snapshot.
+COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
 COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
 RUN --mount=type=cache,sharing=locked,id=moby-frozen-images-aptlib,target=/var/lib/apt \
@@ -235,13 +237,52 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build -mod=readonly -o /build/gopls golang.org/x/tools/gopls
 EOT
 
-# CLI v29 lacks go.mod and its newer syntax cannot compile as a Go 1.16
-# legacy module. Keep this explicit acquisition path until migration is viable.
-FROM docker:29.9.3-cli@sha256:5a7af0dcb0e46c803efe9b45371dd21cb500e5b4453250394ac6f06d49b6e6f1 AS dockercli-release
+# Acquire the exact CLI source through the already verified module graph.
+# The Go module archive excludes vendor; the upstream vendor.mod/vendor.sum
+# describe its own native module graph and are promoted only in this stage.
+FROM base AS dockercli-source
+WORKDIR /usr/src/moby-tool
+COPY tools/buildx/go.mod tools/buildx/go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  test "$(go list -m -f '{{.Version}}' github.com/docker/cli)" = v29.9.3+incompatible
+  go mod download github.com/docker/cli
+  go mod verify
+  cp -a "$(go list -m -f '{{.Dir}}' github.com/docker/cli)" /usr/src/dockercli
+  chmod -R u+w /usr/src/dockercli
+  cd /usr/src/dockercli
+  test ! -d vendor
+  test ! -e go.mod
+  test ! -e go.sum
+  mv vendor.mod go.mod
+  mv vendor.sum go.sum
+EOT
 
 FROM base AS dockercli
-COPY --from=dockercli-release /usr/local/bin/docker /build/docker
-RUN /build/docker --version && /build/docker completion bash > /completion.bash
+WORKDIR /usr/src/dockercli
+COPY --from=dockercli-source /usr/src/dockercli/ ./
+ARG TARGETPLATFORM
+ARG BUILDPLATFORM
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=dockercli-build-$TARGETPLATFORM <<EOT
+  set -ex
+  sha256sum go.mod go.sum > /tmp/cli-manifests.sha256
+  go mod download
+  go mod verify
+  ldflags='-s -w -X github.com/docker/cli/cli/version.Version=29.9.3 -X github.com/docker/cli/cli/version.GitCommit=5457199aa57c45e990c59c89cab5f02b817238d7'
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -tags grpcnotrace -ldflags "$ldflags" -o /build/docker ./cmd/docker
+  xx-verify --static /build/docker
+  if [ "$TARGETPLATFORM" = "$BUILDPLATFORM" ]; then
+      /build/docker --version
+      /build/docker completion bash > /completion.bash
+  else
+      CGO_ENABLED=0 go build -mod=readonly -trimpath -tags grpcnotrace -ldflags "$ldflags" -o /tmp/docker-host ./cmd/docker
+      /tmp/docker-host completion bash > /completion.bash
+      rm /tmp/docker-host
+  fi
+  sha256sum -c /tmp/cli-manifests.sha256
+  rm /tmp/cli-manifests.sha256
+EOT
 
 FROM base AS dockercli-integration
 WORKDIR /usr/src/moby-tool
@@ -658,14 +699,69 @@ FROM dev-base AS devcontainer
 COPY --link . .
 COPY --link --from=gopls         /build/ /usr/local/bin/
 
-# usage:
+# Build the native entrypoint using only Go's standard library.
+FROM base AS dind-entrypoint
+WORKDIR /usr/src/moby
+ARG TARGETPLATFORM
+RUN --mount=type=bind,target=.,ro \
+    --mount=type=cache,target=/root/.cache/go-build,id=dind-entrypoint-$TARGETPLATFORM <<EOT
+  set -ex
+  CGO_ENABLED=0 go test -mod=readonly ./cmd/dind-entrypoint
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -ldflags '-s -w' -o /build/dind-entrypoint ./cmd/dind-entrypoint
+  xx-verify --static /build/dind-entrypoint
+EOT
+
+# Runtime only: use a signed Debian system base and the binaries built above.
 # > docker buildx bake dind
-# > docker run -d --restart always --privileged --name devdind -p 12375:2375 docker-dind --debug --host=tcp://0.0.0.0:2375 --tlsverify=false
-FROM docker:dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679 AS dind
-COPY --link --from=dockercli /build/docker /usr/local/bin/
-COPY --link --from=buildx    /buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
-COPY --link --from=compose   /docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
-COPY --link --from=all       / /usr/local/bin/
+# > docker run -d --privileged --name devdind -p 12376:2376 docker-dind --debug
+FROM debian:trixie-slim@sha256:c85a2732e97694ea77237c61304b3bb410e0e961dd6ee945997a06c788c545bb AS dind-runtime
+COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
+RUN apt-get -o APT::Update::Error-Mode=any update && apt-get install -y --no-install-recommends \
+        apparmor \
+        ca-certificates \
+        e2fsprogs \
+        fuse-overlayfs \
+        git \
+        iproute2 \
+        iptables \
+        kmod \
+        libnftables1 \
+        libseccomp2 \
+        libsystemd0 \
+        mount \
+        nftables \
+        openssh-client \
+        passwd \
+        pigz \
+        procps \
+        slirp4netns \
+        uidmap \
+        util-linux \
+        xfsprogs \
+        xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+RUN groupadd --gid 2375 docker \
+    && groupadd --system dockremap \
+    && useradd --system --no-create-home --shell /usr/sbin/nologin --gid dockremap dockremap \
+    && printf 'dockremap:165536:65536\n' >> /etc/subuid \
+    && printf 'dockremap:165536:65536\n' >> /etc/subgid \
+    && mkdir -p /certs/client
+ENV DOCKER_TLS_CERTDIR=/certs
+
+FROM dind-runtime AS dind
+COPY --link --from=all / /usr/local/bin/
+COPY --link --from=dockercli /build/docker /usr/local/bin/docker
+COPY --link --from=buildx /buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+COPY --link --from=compose /docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --link --from=dind-entrypoint /build/dind-entrypoint /usr/local/bin/dind-entrypoint
+COPY --chmod=0755 hack/dind /usr/local/bin/dind
+RUN docker --version && dockerd --version && docker buildx version && docker compose version
+VOLUME /var/lib/docker
+EXPOSE 2375 2376
+ENTRYPOINT ["/usr/local/bin/dind-entrypoint"]
+CMD []
 
 # usage:
 # > make shell

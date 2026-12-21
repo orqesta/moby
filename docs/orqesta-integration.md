@@ -6,7 +6,7 @@ This document describes how the Orqesta fork of Moby is currently assembled. It 
 
 The root Moby module and its `api`, `client`, `man` and `api/scripts/swagger-spec` modules use their own `go.mod` and `go.sum` files. Dependencies are resolved by the Go toolchain using those module definitions and checksum verification. No dependency `vendor/` tree is tracked in this fork.
 
-Go build tools use independent checked-in Go module manifests and checksum files. Buildx, Compose, Distribution Registry and Docker CLI v25.0.5 (integration) are compiled from the verified native modules in `tools/`. Docker CLI v29.9.3 (development) still uses one pinned official OCI image: its upstream release has no `go.mod`, and direct compilation as a legacy module fails because its command uses syntax introduced after Go 1.16. There is no alternative acquisition path for the same version.
+Go build tools use independent checked-in Go module manifests and checksum files. Buildx, Compose, Distribution Registry and Docker CLI v25.0.5 (integration) are compiled from the verified native modules in `tools/`. Docker CLI v29.9.3 (development) is acquired as a Go module at the exact version and checksum already selected by `tools/buildx`. In its isolated source stage, its upstream `vendor.mod` and `vendor.sum` become `go.mod` and `go.sum`. The downloaded Go module archive does not contain the vendor dependency tree. Compilation uses the upstream Go language version and manifests without source changes, compiler language overrides, or network fallback. The build checks that those manifests have not changed.
 
 From the root module:
 
@@ -23,7 +23,7 @@ The coexistence of Go modules, vendor trees, external executable downloads, Git 
 
 The Dockerfile prepares a platform-specific system base with the required C/CGO compilers, headers and native libraries before Go module resolution and compilation. These system prerequisites are separate from the Go module graph. Go dependencies and Go tools must be resolved from committed manifests, checksums verified and compiled from source. Non-Go build-time generators are isolated, and non-Go runtime requirements are progressively removed where equivalent Go implementations are viable. No fallback acquisition paths, compatibility adapters or tracked temporary dependency artifacts are permitted.
 
-The following sections describe the current implementation rather than the completed target. The resolver verified the native manifests and Linux/Windows compilation for Buildx v0.39.0, Compose v5.7.1, Distribution Registry v3.1.2 and Docker CLI v25.0.5. Their original prebuilt acquisition paths have been removed. Docker CLI v29.9.3 still requires a genuine native-module solution; direct compilation fails at the compiler language-version check. No language-version override, upstream source patch or compatibility bridge is used. External compatibility suites are not Moby runtime dependencies. The `docker:dind` base remains a separate image dependency to review.
+The following sections describe the current implementation rather than the completed target. The resolver verified the native manifests and Linux/Windows compilation for Buildx v0.39.0, Compose v5.7.1, Distribution Registry v3.1.2 and Docker CLI v25.0.5. Their original prebuilt acquisition paths have been removed. Docker CLI v29.9.3 is now built in an isolated multi-stage build using its own upstream module manifests. This avoids compiling the command as a legacy Go 1.16 dependency. The previous official CLI image and `docker:dind` base have been removed from the main Dockerfile. The new image must still pass end-to-end validation. External compatibility suites are not Moby runtime dependencies.
 
 ## Runtime and system build inputs
 
@@ -34,6 +34,14 @@ The main Linux build and frozen-image preparation use the same dated, signed Deb
 The Windows development image uses the pinned Server Core images and the same containerd and runhcs tool modules as the cross-build. Git, the Go toolchain and compiler archives are provisioned by `build/windows-toolchain.ps1`, with SHA-256 verification before use. `hack/make.ps1 -Client` resolves and verifies the same committed Docker CLI v25.0.5 and Buildx v0.39.0 modules as Linux and compiles the executables into `bundles/`. No external client provisioning script or executable download is retained. The validation workflow transfers its built development image as a required artifact rather than silently rebuilding after a cache miss. BuildKit tests check a committed source lock against the root module and the standalone buildctl tool module, and request read-only Go dependency resolution.
 
 The OpenAPI image pins the complete Python package version set observed in the validated API workflow, verifies distribution hashes with pip, and pins its Alpine packages. Redoc and the Linux OpenTelemetry collector use immutable OCI digests.
+
+## Native Docker-in-Docker image
+
+The `dind` target assembles the locally built engine, containerd, runc, init, rootlesskit, CLI and plugins on a pinned Debian slim base. The runtime stage installs system libraries and utilities through the signed Snapshot repository. The Go compiler, native build toolchains and module caches remain in the build stages. The existing `hack/dind` wrapper configures nested mounts and cgroups; the native Go entrypoint prepares TLS certificates with the standard library and executes the daemon under the existing docker-init.
+
+The default privileged, rootful daemon listens on the Unix socket and TLS port 2376, using `DOCKER_TLS_CERTDIR=/certs`. For remote clients, mount the client certificates and explicitly configure the Docker host and TLS client settings. Set an empty `DOCKER_TLS_CERTDIR` only when intentionally requesting the insecure port 2375 in an isolated test environment. Explicit commands are executed as given; use `docker <command>` for client commands and explicit daemon flags when invoking `dockerd` directly. Rootless startup remains an explicit command. The new entrypoint does not infer a remote endpoint or switch iptables implementations automatically. Existing externally provisioned server credentials are verified rather than overwritten.
+
+The image build checks the engine and client/plugin versions. Unit tests cover certificate issuance, existing CA reuse, externally provisioned credentials and invalid SANs. Runtime compatibility with the kernel and nested containers still requires functional validation.
 
 ## External dependencies and compatibility tests
 

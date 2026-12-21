@@ -64,3 +64,7 @@ jobs:
           go -C "$MODULE" mod download
           go -C "$MODULE" mod verify
           git diff --exit-code HEAD -- ':(glob)**/go.mod' ':(glob)**/go.sum'
+      - name: Test native DinD entrypoint
+        if: ${{ matrix.module == '.' }}
+        shell: bash
+        run: go test ./cmd/dind-entrypoint
