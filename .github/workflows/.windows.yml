@@ -134,7 +134,7 @@ jobs:
         name: Create summary
         run: |
           if [ -d /tmp/artifacts ]; then
-            find /tmp/artifacts -type f -name '*-go-test-report.json' -exec teststat -markdown {} \+ >> "$GITHUB_STEP_SUMMARY"
+            find /tmp/artifacts -type f -name 'go-test-report-*.json' -exec teststat -markdown {} \+ >> "$GITHUB_STEP_SUMMARY"
           fi
 
 
@@ -378,5 +378,5 @@ jobs:
         name: Create summary
         run: |
           if [ -d /tmp/reports ]; then
-            find /tmp/reports -type f -name '*-go-test-report.json' -exec teststat -markdown {} \+ >> "$GITHUB_STEP_SUMMARY"
+            find /tmp/reports -type f -name 'go-test-report-*.json' -exec teststat -markdown {} \+ >> "$GITHUB_STEP_SUMMARY"
           fi
