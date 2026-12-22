@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/distribution/reference"
 	"github.com/moby/ipvs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/mount"
@@ -25,6 +26,7 @@ import (
 	"github.com/moby/moby/api/types/swarm"
 	"github.com/moby/moby/client"
 	"github.com/moby/moby/v2/daemon/libnetwork/iptables"
+	"github.com/opencontainers/go-digest"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 )
@@ -61,7 +63,11 @@ func run(ctx context.Context, args []string) error {
 	}
 	switch args[1] {
 	case "gossip-consistency":
-		return compareGossip(ctx, cli, name, os.Getenv("SSD_IMAGE"))
+		image, err := runningImage(ctx, cli)
+		if err != nil {
+			return err
+		}
+		return compareGossip(ctx, cli, name, image)
 	case "gossip-hash":
 		nodeID := os.Getenv("SSD_NODE_ID")
 		if nodeID == "" {
@@ -321,22 +327,75 @@ func gossipHash(services map[string]network.ServiceInfo) (string, error) {
 	return hex.EncodeToString(hash[:]), nil
 }
 
-func validateImage(image string) error {
-	repository, hash, ok := strings.Cut(image, "@sha256:")
-	if !ok || repository == "" || strings.Contains(repository, "@") {
-		return errors.New("SSD_IMAGE must identify the locally built SSD image by registry digest")
+// imageReference identifies the exact published image used by this container.
+// A tag may point to a different image later. Only digests recorded for the
+// actual image ID and the configured repository are eligible for deployment.
+func imageReference(configured string, repoDigests []string) (string, error) {
+	named, err := reference.ParseNormalizedNamed(configured)
+	if err != nil {
+		return "", fmt.Errorf("invalid running image reference: %w", err)
 	}
-	digest, err := hex.DecodeString(hash)
-	if err != nil || len(digest) != sha256.Size || hash != strings.ToLower(hash) {
-		return errors.New("SSD_IMAGE must contain a valid SHA-256 digest")
+	matches := make(map[string]bool)
+	for _, value := range repoDigests {
+		ref, err := reference.ParseNormalizedNamed(value)
+		if err != nil {
+			return "", fmt.Errorf("invalid image repository digest: %w", err)
+		}
+		canonical, ok := ref.(reference.Canonical)
+		if !ok || canonical.Digest().Algorithm() != digest.SHA256 {
+			return "", fmt.Errorf("invalid SHA-256 repository digest %q", value)
+		}
+		if ref.Name() != named.Name() {
+			continue
+		}
+		if requested, ok := named.(reference.Canonical); ok && requested.Digest() != canonical.Digest() {
+			continue
+		}
+		immutable, err := reference.WithDigest(reference.TrimNamed(ref), canonical.Digest())
+		if err != nil {
+			return "", err
+		}
+		matches[immutable.String()] = true
 	}
-	return nil
+	if len(matches) != 1 {
+		return "", fmt.Errorf("image %q has %d matching registry digests; run the published SSD image by its immutable digest", configured, len(matches))
+	}
+	for value := range matches {
+		return value, nil
+	}
+	panic("unreachable")
+}
+
+// Docker supplies the first twelve characters of the container ID as its
+// default hostname. Verify that identity against the local daemon before
+// looking up the actual image ID, never by a mutable tag.
+func runningImage(ctx context.Context, cli *client.Client) (string, error) {
+	hostname, err := os.Hostname()
+	if err != nil {
+		return "", err
+	}
+	if _, err := hex.DecodeString(hostname); err != nil || len(hostname) != 12 {
+		return "", errors.New("gossip-consistency must run in a Docker container with its default hostname")
+	}
+	result, err := cli.ContainerInspect(ctx, hostname, client.ContainerInspectOptions{})
+	if err != nil {
+		return "", fmt.Errorf("inspect the running SSD container: %w", err)
+	}
+	c := result.Container
+	if !strings.HasPrefix(c.ID, hostname) || c.Config == nil || c.Config.Hostname != hostname || c.State == nil || !c.State.Running || c.Image == "" {
+		return "", errors.New("cannot establish the running SSD container identity")
+	}
+	image, err := cli.ImageInspect(ctx, c.Image)
+	if err != nil {
+		return "", fmt.Errorf("inspect the running SSD image: %w", err)
+	}
+	if image.ID != c.Image {
+		return "", errors.New("running SSD image ID does not match image inspection")
+	}
+	return imageReference(c.Config.Image, image.RepoDigests)
 }
 
 func compareGossip(ctx context.Context, cli *client.Client, name, image string) (retErr error) {
-	if err := validateImage(image); err != nil {
-		return err
-	}
 	result, err := cli.ServiceCreate(ctx, client.ServiceCreateOptions{Spec: swarm.ServiceSpec{
 		Annotations: swarm.Annotations{Name: fmt.Sprintf("ssd-gossip-%d", time.Now().UnixNano())},
 		Mode:        swarm.ServiceMode{Global: &swarm.GlobalService{}},
@@ -409,7 +468,13 @@ func compareGossip(ctx context.Context, cli *client.Client, name, image string) 
 					if len(hashes) == len(nodes) {
 						var first string
 						var mismatch bool
-						for node, hash := range hashes {
+						ordered := make([]string, 0, len(hashes))
+						for node := range hashes {
+							ordered = append(ordered, node)
+						}
+						slices.Sort(ordered)
+						for _, node := range ordered {
+							hash := hashes[node]
 							fmt.Printf("Node id: %s gossip hash %s\n", node, hash)
 							if first != "" && hash != first {
 								mismatch = true

@@ -55,14 +55,36 @@ func TestGossipHash(t *testing.T) {
 	}
 }
 
-func TestValidateImage(t *testing.T) {
-	digest := strings.Repeat("a", 64)
-	if err := validateImage("registry.example/ssd@sha256:" + digest); err != nil {
-		t.Fatal(err)
-	}
-	for _, value := range []string{"ssd:latest", "@sha256:" + digest, "ssd@sha256:123", "ssd@sha256:" + strings.Repeat("z", 64)} {
-		if err := validateImage(value); err == nil {
-			t.Fatalf("expected rejection of %q", value)
-		}
+func TestImageReference(t *testing.T) {
+	a := "registry.example/ssd@sha256:" + strings.Repeat("a", 64)
+	b := "registry.example/ssd@sha256:" + strings.Repeat("b", 64)
+	other := "registry.example/other@sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name       string
+		configured string
+		digests    []string
+		want       string
+	}{
+		{"tag", "registry.example/ssd:release", []string{a, other}, a},
+		{"digest", a, []string{a, b}, a},
+		{"duplicate", "registry.example/ssd:release", []string{a, a}, a},
+		{"wrong repository", "registry.example/ssd:release", []string{other}, ""},
+		{"unpublished", "registry.example/ssd:local", nil, ""},
+		{"ambiguous", "registry.example/ssd:release", []string{a, b}, ""},
+		{"wrong digest", a, []string{b}, ""},
+		{"invalid digest", "registry.example/ssd:release", []string{"registry.example/ssd@sha256:123"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := imageReference(tc.configured, tc.digests)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("expected rejection, got %q", got)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, want %q: %v", got, tc.want, err)
+			}
+		})
 	}
 }

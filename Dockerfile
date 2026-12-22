@@ -247,25 +247,28 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build -mod=readonly -o /build/gopls golang.org/x/tools/gopls
 EOT
 
-# Acquire the exact CLI source through its own verified module graph.
-# The Go module archive excludes vendor; the upstream vendor.mod/vendor.sum
-# describe its own native module graph and are promoted only in this stage.
+# Resolve the exact CLI source using a source-only native Go module.
+# The build manifests have their standard names in the repository. They are
+# identical to the release's nonstandard vendor.mod and vendor.sum files.
 FROM base AS dockercli-source
 WORKDIR /usr/src/moby-tool
-COPY tools/dockercli/go.mod tools/dockercli/go.sum ./
+COPY tools/dockercli/source/go.mod tools/dockercli/source/go.sum ./
+COPY tools/dockercli/go.mod tools/dockercli/go.sum /usr/src/dockercli-manifests/
 RUN --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   test "$(go list -m -f '{{.Version}}' github.com/docker/cli)" = v29.9.3+incompatible
-  go mod download github.com/docker/cli
+  go mod download
   go mod verify
   cp -a "$(go list -m -f '{{.Dir}}' github.com/docker/cli)" /usr/src/dockercli
-  chmod -R u+w /usr/src/dockercli
+  chmod u+w /usr/src/dockercli
   cd /usr/src/dockercli
   test ! -d vendor
   test ! -e go.mod
   test ! -e go.sum
-  mv vendor.mod go.mod
-  mv vendor.sum go.sum
+  cmp vendor.mod /usr/src/dockercli-manifests/go.mod
+  cmp vendor.sum /usr/src/dockercli-manifests/go.sum
+  rm vendor.mod vendor.sum
+  cp /usr/src/dockercli-manifests/go.mod /usr/src/dockercli-manifests/go.sum ./
 EOT
 
 FROM base AS dockercli

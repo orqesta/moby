@@ -35,6 +35,7 @@ jobs:
           - "tools/buildx"
           - "tools/compose"
           - "tools/dockercli"
+          - "tools/dockercli/source"
           - "tools/dockercli-integration"
           - "tools/buildctl"
           - "tools/runhcs"
@@ -61,7 +62,11 @@ jobs:
           test -z "$(git ls-files -- ':(glob)**/vendor/**' ':(glob)**/go.work' ':(glob)**/go.work.sum')"
           echo "Validating module: $MODULE"
           git ls-files --error-unmatch "$MODULE/go.mod" "$MODULE/go.sum" >/dev/null
-          go -C "$MODULE" mod tidy -diff
+          # The CLI main module's source is assembled in the Dockerfile;
+          # the source-only module intentionally has no local Go packages.
+          if [ "$MODULE" != tools/dockercli ] && [ "$MODULE" != tools/dockercli/source ]; then
+            go -C "$MODULE" mod tidy -diff
+          fi
           go -C "$MODULE" mod download
           go -C "$MODULE" mod verify
           git diff --exit-code HEAD -- ':(glob)**/go.mod' ':(glob)**/go.sum'
