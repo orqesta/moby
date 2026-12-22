@@ -423,27 +423,18 @@ RUN ./autogen.sh && \
     ./configure --bindir=/build && \
     make -j install
 
-# containerutility
-FROM base AS containerutil-src
-WORKDIR /usr/src/containerutil
-ADD https://github.com/docker-archive/windows-container-utility.git?ref=aa1ba87e99b68e0113bd27ec26c60b88f9d4ccd9&checksum=aa1ba87e99b68e0113bd27ec26c60b88f9d4ccd9&keep-git-dir=1 .
-
-FROM native-compiler AS native-containerutil
+# Windows account SID utility: standard-library Windows API calls, no CGO.
+FROM base AS containerutility-build
+WORKDIR /usr/src/moby
+COPY go.mod go.sum ./
+COPY api/go.mod api/go.sum ./api/
+COPY client/go.mod client/go.sum ./client/
+COPY cmd/containerutility/ ./cmd/containerutility/
 ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
-        apt-get update && xx-apt-get install -y --no-install-recommends \
-            g++ \
-            libc6-dev
-
-FROM native-containerutil AS containerutil-build
-WORKDIR /usr/src/containerutil
-RUN --mount=from=containerutil-src,src=/usr/src/containerutil,rw <<EOT
+RUN --mount=type=cache,target=/root/.cache/go-build,id=containerutility-build-$TARGETPLATFORM <<EOT
   set -ex
-  CC="$(xx-info)-gcc" CXX="$(xx-info)-g++" make
-  xx-verify --static containerutility.exe
-  mkdir /build
-  mv containerutility.exe /build/
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/containerutility.exe ./cmd/containerutility
+  xx-verify --static /build/containerutility.exe
 EOT
 
 FROM base AS buildx
@@ -685,7 +676,7 @@ COPY --link --from=build             /build/ /
 
 FROM scratch AS all-windows
 COPY --link --from=containerd-windows /build/ /
-COPY --link --from=containerutil-build /build/ /
+COPY --link --from=containerutility-build /build/ /
 COPY --link --from=build              /build/ /
 
 FROM all-${TARGETOS} AS all
@@ -693,6 +684,7 @@ FROM all-${TARGETOS} AS all
 
 # Export Windows binaries using the same Linux-hosted cross-compiler as binary-cross.
 FROM scratch AS windows-test-binaries
+COPY --from=containerutility-build /build/containerutility.exe /containerutility.exe
 COPY --from=build /build/dockerd.exe /dockerd.exe
 COPY --from=containerd /build/containerd.exe /containerd.exe
 COPY --from=containerd /build/ctr.exe /ctr.exe
