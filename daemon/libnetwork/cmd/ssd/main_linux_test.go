@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/moby/moby/api/types/network"
@@ -51,5 +52,17 @@ func TestGossipHash(t *testing.T) {
 	h3, err := gossipHash(map[string]network.ServiceInfo{"service": svc})
 	if err != nil || h1 == h3 {
 		t.Fatalf("hash should change when a task disappears: %s %s %v", h1, h3, err)
+	}
+}
+
+func TestValidateImage(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	if err := validateImage("registry.example/ssd@sha256:" + digest); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"ssd:latest", "@sha256:" + digest, "ssd@sha256:123", "ssd@sha256:" + strings.Repeat("z", 64)} {
+		if err := validateImage(value); err == nil {
+			t.Fatalf("expected rejection of %q", value)
+		}
 	}
 }

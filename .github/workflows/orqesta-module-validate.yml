@@ -34,6 +34,7 @@ jobs:
           - "tools/registry"
           - "tools/buildx"
           - "tools/compose"
+          - "tools/dockercli"
           - "tools/dockercli-integration"
           - "tools/buildctl"
           - "tools/runhcs"

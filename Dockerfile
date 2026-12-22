@@ -247,12 +247,12 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build -mod=readonly -o /build/gopls golang.org/x/tools/gopls
 EOT
 
-# Acquire the exact CLI source through the already verified module graph.
+# Acquire the exact CLI source through its own verified module graph.
 # The Go module archive excludes vendor; the upstream vendor.mod/vendor.sum
 # describe its own native module graph and are promoted only in this stage.
 FROM base AS dockercli-source
 WORKDIR /usr/src/moby-tool
-COPY tools/buildx/go.mod tools/buildx/go.sum ./
+COPY tools/dockercli/go.mod tools/dockercli/go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   test "$(go list -m -f '{{.Version}}' github.com/docker/cli)" = v29.9.3+incompatible
@@ -593,6 +593,11 @@ RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt 
 
 # Windows uses the cross compiler, not Linux-only kernel headers and libraries.
 FROM native-compiler AS native-engine-windows
+ARG TARGETPLATFORM
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install -y --no-install-recommends libc6-dev
+
 FROM native-engine-${TARGETOS} AS native-engine
 RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
@@ -1015,20 +1020,41 @@ EOT
 FROM auxiliary-runtime AS syscall-test
 COPY --from=syscall-test-build /build/ /usr/bin/
 
-FROM base AS network-tools-build
+# Resolve the shared root module once; each diagnostic tool compiles independently.
+FROM base AS network-tools-modules
 WORKDIR /usr/src/moby
+COPY go.mod go.sum ./
+COPY api/go.mod api/go.sum ./api/
+COPY client/go.mod client/go.sum ./client/
+RUN go mod download && go mod verify
+
+FROM network-tools-modules AS network-diagnostic-build
 ARG TARGETPLATFORM
 RUN --mount=type=bind,target=.,rw \
-    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=network-tools-$TARGETPLATFORM <<EOT
   set -ex
-  go mod download
   go mod verify
   CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/diagnosticClient ./daemon/libnetwork/cmd/diagnostic
-  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/testMain ./daemon/libnetwork/cmd/networkdb-test
-  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/ssd ./daemon/libnetwork/cmd/ssd
   xx-verify --static /build/diagnosticClient
+EOT
+
+FROM network-tools-modules AS networkdb-test-build
+ARG TARGETPLATFORM
+RUN --mount=type=bind,target=.,rw \
+    --mount=type=cache,target=/root/.cache/go-build,id=network-tools-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/testMain ./daemon/libnetwork/cmd/networkdb-test
   xx-verify --static /build/testMain
+EOT
+
+FROM network-tools-modules AS network-ssd-build
+ARG TARGETPLATFORM
+RUN --mount=type=bind,target=.,rw \
+    --mount=type=cache,target=/root/.cache/go-build,id=network-tools-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/ssd ./daemon/libnetwork/cmd/ssd
   xx-verify --static /build/ssd
 EOT
 
@@ -1037,7 +1063,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     && rm -rf /var/lib/apt/lists/*
 
 FROM network-http-runtime AS network-diagnostic-client
-COPY --from=network-tools-build /build/diagnosticClient /usr/local/bin/diagnosticClient
+COPY --from=network-diagnostic-build /build/diagnosticClient /usr/local/bin/diagnosticClient
 ENTRYPOINT ["/usr/local/bin/diagnosticClient"]
 
 FROM dind AS network-diagnostic-dind
@@ -1045,17 +1071,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 ENV DIND_CLIENT=true
 COPY daemon/libnetwork/cmd/diagnostic/daemon.json /etc/docker/daemon.json
-COPY --from=network-tools-build /build/diagnosticClient /usr/local/bin/diagnosticClient
+COPY --from=network-diagnostic-build /build/diagnosticClient /usr/local/bin/diagnosticClient
 
 FROM network-http-runtime AS networkdb-test
 WORKDIR /app
-COPY --from=network-tools-build /build/testMain /app/testMain
+COPY --from=networkdb-test-build /build/testMain /app/testMain
 ENTRYPOINT ["/app/testMain"]
 
 FROM auxiliary-runtime AS network-ssd
 RUN apt-get update && apt-get install -y --no-install-recommends iptables \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=network-tools-build /build/ssd /usr/local/bin/ssd
+COPY --from=network-ssd-build /build/ssd /usr/local/bin/ssd
 ENTRYPOINT ["/usr/local/bin/ssd"]
 
 FROM network-ssd AS network-support

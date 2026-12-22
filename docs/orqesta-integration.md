@@ -6,7 +6,7 @@ This document describes how the Orqesta fork of Moby is currently assembled. It 
 
 The root Moby module and its `api`, `client`, `man` and `api/scripts/swagger-spec` modules use their own `go.mod` and `go.sum` files. Dependencies are resolved by the Go toolchain using those module definitions and checksum verification. No dependency `vendor/` tree is tracked in this fork.
 
-Go build tools use independent checked-in Go module manifests and checksum files. Buildx, Compose, Distribution Registry and Docker CLI v25.0.5 (integration) are compiled from the verified native modules in `tools/`. Docker CLI v29.9.3 (development) is acquired as a Go module at the exact version and checksum already selected by `tools/buildx`. In its isolated source stage, its upstream `vendor.mod` and `vendor.sum` become `go.mod` and `go.sum`. The downloaded Go module archive does not contain the vendor dependency tree. Compilation uses the upstream Go language version and manifests without source changes, compiler language overrides, or network fallback. The build checks that those manifests have not changed.
+Go build tools use independent checked-in Go module manifests and checksum files. Buildx, Compose, Distribution Registry and Docker CLI v25.0.5 (integration) are compiled from the verified native modules in `tools/`. Docker CLI v29.9.3 (development) is acquired as a Go module at the exact version and checksum recorded in its independent `tools/dockercli` module. In its isolated source stage, its upstream `vendor.mod` and `vendor.sum` become `go.mod` and `go.sum`. The downloaded Go module archive does not contain the vendor dependency tree. Compilation uses the upstream Go language version and manifests without source changes, compiler language overrides, or network fallback. The build checks that those manifests have not changed.
 
 From the root module:
 
@@ -45,7 +45,7 @@ The image build checks the engine and client/plugin versions. Unit tests cover c
 
 ## Network diagnostic utilities
 
-The network diagnostic client, network database test tool and SSD are compiled from the root Go module in the network-tools-build stage. SSD replaces the Python 2 implementation using the existing Go client, IPVS and netlink dependencies. It reads IPVS state directly, validates published-port rules for the iptables backend, and uses explicit registry-digest configuration for cluster-wide gossip checks. The network-support image executes the checked-in support script directly, without fetching a mutable script or falling back to an older copy. These auxiliary targets require functional validation against a real networking environment.
+The network diagnostic client, network database test tool and SSD are compiled from the shared verified root Go module in independent build stages, so a change in one diagnostic tool does not prevent building the others. SSD replaces the Python 2 implementation using the existing Go client, IPVS and netlink dependencies. It reads IPVS state directly, validates published-port rules for the iptables backend, and uses explicit registry-digest configuration for cluster-wide gossip checks. The network-support image executes the checked-in support script directly, without fetching a mutable script or falling back to an older copy. These auxiliary targets require functional validation against a real networking environment.
 
 ## External dependencies and compatibility tests
 

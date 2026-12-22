@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	dockerSocket = "/var/run/docker.sock"
+	dockerSocket     = "/var/run/docker.sock"
 	ingressNamespace = "/var/run/docker/netns/ingress_sbox"
 )
 
@@ -297,7 +297,7 @@ func checkIngressPorts(services map[string]network.ServiceInfo) error {
 
 func gossipHash(services map[string]network.ServiceInfo) (string, error) {
 	type serviceState struct {
-		VIP netip.Addr
+		VIP   netip.Addr
 		Tasks []string
 	}
 	state := make(map[string]serviceState)
@@ -321,19 +321,34 @@ func gossipHash(services map[string]network.ServiceInfo) (string, error) {
 	return hex.EncodeToString(hash[:]), nil
 }
 
-func compareGossip(ctx context.Context, cli *client.Client, name, image string) (retErr error) {
-	if !strings.Contains(image, "@sha256:") {
+func validateImage(image string) error {
+	repository, hash, ok := strings.Cut(image, "@sha256:")
+	if !ok || repository == "" || strings.Contains(repository, "@") {
 		return errors.New("SSD_IMAGE must identify the locally built SSD image by registry digest")
+	}
+	digest, err := hex.DecodeString(hash)
+	if err != nil || len(digest) != sha256.Size || hash != strings.ToLower(hash) {
+		return errors.New("SSD_IMAGE must contain a valid SHA-256 digest")
+	}
+	return nil
+}
+
+func compareGossip(ctx context.Context, cli *client.Client, name, image string) (retErr error) {
+	if err := validateImage(image); err != nil {
+		return err
 	}
 	result, err := cli.ServiceCreate(ctx, client.ServiceCreateOptions{Spec: swarm.ServiceSpec{
 		Annotations: swarm.Annotations{Name: fmt.Sprintf("ssd-gossip-%d", time.Now().UnixNano())},
-		Mode: swarm.ServiceMode{Global: &swarm.GlobalService{}},
-		TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{
-			Image: image,
-			Args: []string{name, "gossip-hash"},
-			Env: []string{"SSD_NODE_ID={{.Node.ID}}"},
-			Mounts: []mount.Mount{{Type: mount.TypeBind, Source: dockerSocket, Target: dockerSocket}},
-		}},
+		Mode:        swarm.ServiceMode{Global: &swarm.GlobalService{}},
+		TaskTemplate: swarm.TaskSpec{
+			Placement: &swarm.Placement{Constraints: []string{"node.platform.os == linux"}},
+			ContainerSpec: &swarm.ContainerSpec{
+				Image:  image,
+				Args:   []string{name, "gossip-hash"},
+				Env:    []string{"SSD_NODE_ID={{.Node.ID}}"},
+				Mounts: []mount.Mount{{Type: mount.TypeBind, Source: dockerSocket, Target: dockerSocket}},
+			},
+		},
 	}})
 	if err != nil {
 		return err
