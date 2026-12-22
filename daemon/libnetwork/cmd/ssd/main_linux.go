@@ -335,7 +335,7 @@ func imageReference(configured string, repoDigests []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid running image reference: %w", err)
 	}
-	matches := make(map[string]bool)
+	var selected string
 	for _, value := range repoDigests {
 		ref, err := reference.ParseNormalizedNamed(value)
 		if err != nil {
@@ -355,15 +355,15 @@ func imageReference(configured string, repoDigests []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		matches[immutable.String()] = true
+		if selected != "" && selected != immutable.String() {
+			return "", fmt.Errorf("image %q has multiple matching registry digests; run the published SSD image by its immutable digest", configured)
+		}
+		selected = immutable.String()
 	}
-	if len(matches) != 1 {
-		return "", fmt.Errorf("image %q has %d matching registry digests; run the published SSD image by its immutable digest", configured, len(matches))
+	if selected == "" {
+		return "", fmt.Errorf("image %q has no matching registry digest; publish it before running gossip-consistency", configured)
 	}
-	for value := range matches {
-		return value, nil
-	}
-	panic("unreachable")
+	return selected, nil
 }
 
 // Docker supplies the first twelve characters of the container ID as its
