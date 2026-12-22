@@ -141,6 +141,29 @@ target "all-cross" {
   inherits = ["all", "_platforms"]
 }
 
+# The single Dockerfile cross-compiles Windows test artifacts on a Linux builder.
+target "windows-test-binaries" {
+  inherits = ["_common"]
+  target = "windows-test-binaries"
+  platforms = ["windows/amd64"]
+  args = {
+    DOCKER_STATIC = "1"
+  }
+  output = [bindir("windows-test-binaries")]
+}
+
+target "windows-buildkit-binaries" {
+  inherits = ["windows-test-binaries"]
+  target = "windows-buildkit-binaries"
+  output = [bindir("windows-buildkit-binaries")]
+}
+
+target "winresources" {
+  target = "winresources"
+  platforms = ["windows/amd64"]
+  output = [bindir("winresources")]
+}
+
 # Export the pinned tools and fixtures for integration tests on a Linux host.
 target "test-integration-deps" {
   inherits = ["_common"]
@@ -218,11 +241,10 @@ variable "GOVULNCHECK_FORMAT" {
 
 target "govulncheck" {
   inherits = ["_common"]
-  dockerfile = "./hack/dockerfiles/govulncheck.Dockerfile"
-  target = "output"
+  target = "govulncheck-output"
   args = {
     FORMAT = GOVULNCHECK_FORMAT
   }
-  no-cache-filter = ["run"]
+  no-cache-filter = ["govulncheck-run"]
   output = ["${DESTDIR}"]
 }

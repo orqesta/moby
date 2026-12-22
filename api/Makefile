@@ -28,10 +28,10 @@ SWAGGER_DOCS_PORT ?= 9000
 .PHONY: build
 build:
 	$(BUILD_CMD) \
-		--target dev \
+		--target api-dev \
 		--load \
 		-t "$(DOCKER_IMAGE)" \
-		-f Dockerfile \
+		-f ../Dockerfile \
 		..
 
 .PHONY: swagger-gen

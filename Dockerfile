@@ -209,12 +209,14 @@ EOT
 FROM base AS gotestsum
 WORKDIR /usr/src/moby-tool
 COPY tools/gotestsum/go.mod tools/gotestsum/go.sum ./
-RUN --mount=type=cache,target=/root/.cache/go-build \
+ARG TARGETPLATFORM
+RUN --mount=type=cache,target=/root/.cache/go-build,id=gotestsum-build-$TARGETPLATFORM \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   go mod download
   go mod verify
-  CGO_ENABLED=0 go build -mod=readonly -o /build/gotestsum gotest.tools/gotestsum
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/gotestsum gotest.tools/gotestsum
+  xx-verify --static /build/gotestsum
 EOT
 FROM base AS shfmt
 WORKDIR /usr/src/moby-tool
@@ -673,6 +675,34 @@ COPY --link --from=rootlesskit   /build/ /
 COPY --link --from=containerutil /build/ /
 COPY --link --from=build         /build  /
 
+
+# Export Windows binaries using the same Linux-hosted cross-compiler as binary-cross.
+FROM scratch AS windows-test-binaries
+COPY --from=build /build/dockerd.exe /dockerd.exe
+COPY --from=containerd /build/containerd.exe /containerd.exe
+COPY --from=containerd /build/ctr.exe /ctr.exe
+COPY --from=containerd /build/containerd-shim-runhcs-v1.exe /containerd-shim-runhcs-v1.exe
+COPY --from=dockercli-integration /build/docker /docker.exe
+COPY --from=buildx /buildx /docker-buildx.exe
+COPY --from=gotestsum /build/gotestsum /gotestsum.exe
+
+FROM base AS buildctl
+WORKDIR /usr/src/moby-tool
+COPY tools/buildctl/go.mod tools/buildctl/go.sum ./
+ARG TARGETPLATFORM
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=buildctl-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/buildctl github.com/moby/buildkit/cmd/buildctl
+  xx-verify --static /build/buildctl
+EOT
+
+FROM windows-test-binaries AS windows-buildkit-binaries
+COPY --from=registry /build/registry /registry.exe
+COPY --from=buildctl /build/buildctl /buildctl.exe
+
 # Tools and fixtures for running integration tests directly on a Linux host.
 # Build this for the host architecture; the Go toolchain and gotestsum run there.
 # The daemon and tests are compiled on the host by hack/make.sh.
@@ -769,6 +799,177 @@ VOLUME /var/lib/docker
 EXPOSE 2375 2376
 ENTRYPOINT ["/usr/local/bin/dind-entrypoint"]
 CMD []
+
+
+# Protocol buffer and generated source maintenance; only this target needs protoc.
+FROM base AS generation-native
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    protobuf-compiler=3.21.12-11+deb13u1 \
+    libprotobuf-dev=3.21.12-11+deb13u1 \
+    libprotobuf32t64=3.21.12-11+deb13u1 \
+    libprotobuf-lite32t64=3.21.12-11+deb13u1 \
+    libprotoc32t64=3.21.12-11+deb13u1 \
+    zlib1g-dev=1:1.3.dfsg+really1.3.1-1+deb13u1 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /usr/src/moby
+
+FROM generation-native AS generation-source
+WORKDIR /out
+COPY . .
+RUN <<EOT
+  set -ex
+  git config --global user.email "moby@example.com"
+  git config --global user.name "moby"
+  git init .
+  git add .
+  git commit -m 'init'
+EOT
+
+# Keep dependency resolution, tool compilation and generation in one build
+# operation so the module cache is shared without exporting it as an artifact.
+FROM generation-native AS generated
+RUN --mount=from=generation-source,source=/out,target=.,rw \
+    --mount=type=cache,target=/go/pkg/mod,id=moby-generate-modules,sharing=locked \
+    --mount=type=cache,target=/root/.cache/go-build,id=moby-generate-build <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  go install -v tool
+  go build -v \
+    -o /usr/bin/pluginrpc-gen \
+    ./pkg/plugins/pluginrpc-gen
+  export GOGO_PROTOBUF_DIR="$(go list -m -f '{{.Dir}}' github.com/gogo/protobuf)"
+  test -f "$GOGO_PROTOBUF_DIR/gogoproto/gogo.proto"
+  go generate -v ./...
+  mkdir /out
+  git ls-files -m --others --exclude-standard -z -- 'profiles/seccomp/default.json' '**/*.pb.go' > /tmp/generated-files
+  tar --null -T /tmp/generated-files -cf /tmp/generated.tar
+  tar -C /out -xf /tmp/generated.tar
+EOT
+
+FROM scratch AS generate-files
+COPY --from=generated /out /
+
+FROM generation-native AS validate-generate-files
+RUN --mount=from=generation-source,source=/out,target=.,rw \
+    --mount=type=bind,from=generated,source=/out,target=/generated-files <<EOT
+  set -e
+  git add -A
+  if [ "$(ls -A /generated-files)" ]; then
+    cp -rf /generated-files/* .
+  fi
+  diff=$(git status --porcelain -- 'profiles/seccomp/default.json' '**/*.pb.go')
+  if [ -n "$diff" ]; then
+    echo >&2 'ERROR: The result of "go generate" differs. Please update with "make generate-files"'
+    echo "$diff"
+    exit 1
+  fi
+EOT
+
+# API documentation and validation tools.
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS go-alpine
+ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
+    GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+    GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
+FROM go-alpine AS api-native
+RUN apk add --no-cache \
+    bash=5.3.9-r1 \
+    gdbm=1.26-r0 \
+    libbz2=1.0.8-r6 \
+    libexpat=2.11.0-r0 \
+    libffi=3.8.2-r0 \
+    libfyaml=0.9.5-r1 \
+    libgcc=15.2.0-r5 \
+    libncursesw=6.6_p20260516-r0 \
+    libpanelw=6.6_p20260516-r0 \
+    libstdc++=15.2.0-r5 \
+    make=4.4.1-r4 \
+    mpdecimal=4.0.1-r0 \
+    ncurses-terminfo-base=6.6_p20260516-r0 \
+    py3-pathspec=1.1.1-r0 \
+    py3-pathspec-pyc=1.1.1-r0 \
+    py3-pip=26.1.2-r1 \
+    py3-pip-pyc=26.1.2-r1 \
+    py3-yaml=6.0.3-r2 \
+    py3-yaml-pyc=6.0.3-r2 \
+    pyc=3.14.10-r2 \
+    python3=3.14.10-r2 \
+    python3-ndbm=3.14.10-r3 \
+    python3-pyc=3.14.10-r2 \
+    python3-pycache-pyc0=3.14.10-r2 \
+    readline=8.3.3-r1 \
+    sqlite-libs=3.53.4-r0 \
+    xz-libs=5.8.5-r0 \
+    yaml=0.2.5-r2 \
+    yamllint=1.38.0-r0 \
+    yamllint-pyc=1.38.0-r0
+# OpenAPI validation uses the complete, previously validated Python dependency set.
+COPY api/requirements.txt /tmp/openapi-requirements.txt
+RUN python3 -m venv /opt/openapi && \
+    /opt/openapi/bin/pip install --require-hashes --no-cache-dir --no-deps -r /tmp/openapi-requirements.txt && \
+    /opt/openapi/bin/pip check && \
+    rm /tmp/openapi-requirements.txt
+ENV PATH="/opt/openapi/bin:${PATH}"
+CMD ["/bin/bash"]
+
+# go-swagger
+FROM api-native AS api-swagger
+WORKDIR /tmp/swagger
+COPY tools/swagger/go.mod tools/swagger/go.sum ./
+ARG TARGETPLATFORM
+RUN --mount=type=cache,target=/root/.cache/go-build,id=swagger-build-$TARGETPLATFORM \
+    --mount=type=cache,target=/go/pkg/mod \
+    go mod download && go mod verify && \
+    CGO_ENABLED=0 go build -mod=readonly -o /go/bin/swagger github.com/go-swagger/go-swagger/cmd/swagger && \
+    /go/bin/swagger version
+
+# dev is a dev-environment to work with the api module.
+FROM api-native AS api-dev
+COPY --from=api-swagger /go/bin/swagger /usr/local/bin/swagger
+WORKDIR /go/src/github.com/moby/moby/api
+COPY api/scripts/swagger-spec/go.mod api/scripts/swagger-spec/go.sum ./scripts/swagger-spec/
+RUN cd scripts/swagger-spec && go mod download && go mod verify
+
+# Security analysis, isolated from the engine build.
+FROM go-alpine AS govulncheck-native
+WORKDIR /usr/src/moby
+RUN apk add --no-cache jq=1.8.2-r0 moreutils=0.70-r1
+COPY tools/govulncheck/go.mod tools/govulncheck/go.sum /tmp/govulncheck/
+RUN --mount=type=cache,target=/root/.cache \
+    --mount=type=cache,target=/go/pkg/mod \
+    cd /tmp/govulncheck && \
+    go mod download && go mod verify && \
+    go build -mod=readonly -o /go/bin/govulncheck golang.org/x/vuln/cmd/govulncheck && \
+    rm -rf /tmp/govulncheck
+
+FROM govulncheck-native AS govulncheck-run
+ARG FORMAT=text
+RUN --mount=type=bind,target=.,rw <<EOT
+  set -ex
+  mkdir /out
+  rc=0
+  govulncheck -format ${FORMAT} ./... > /out/govulncheck.out || rc=$?
+  cat /out/govulncheck.out
+  # Exit status 3 means vulnerabilities were found and reported in text mode.
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]
+EOT
+
+FROM scratch AS govulncheck-output
+COPY --from=govulncheck-run /out /
+
+# Generate the Windows event message resource only when explicitly requested.
+FROM base AS native-winresources
+ARG TARGETPLATFORM
+RUN apt-get update && xx-apt-get --no-install-recommends install -y binutils
+
+FROM native-winresources AS winresources-build
+WORKDIR /out
+RUN --mount=type=bind,source=cmd/dockerd/winresources,target=/winresources \
+    x86_64-w64-mingw32-windmc -v /winresources/event_messages.mc \
+    && mv MSG00001.bin event_messages.bin
+
+FROM scratch AS winresources
+COPY --from=winresources-build /out /
 
 # usage:
 # > make shell

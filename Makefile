@@ -241,9 +241,8 @@ validate: build ## validate DCO, Seccomp profile generation, gofmt,\n./pkg/ isol
 
 .PHONY: validate-generate-files
 validate-generate-files:
-	$(BUILD_CMD) --target "validate" \
-		--output "type=cacheonly" \
-		--file "./hack/dockerfiles/generate-files.Dockerfile" .
+	$(BUILD_CMD) --target "validate-generate-files" \
+		--output "type=cacheonly" .
 
 .PHONY: validate-%
 validate-%: build ## validate specific check
@@ -267,9 +266,8 @@ generate-files:
 		tmp=$$(mktemp -d /tmp/moby-output.XXXXXXXXXX); \
 		trap 'rm -rf -- "$$tmp"' EXIT; \
 		trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP; \
-		$(BUILD_CMD) --target update \
-			--output "type=local,dest=$$tmp" \
-			--file ./hack/dockerfiles/generate-files.Dockerfile .; \
+		$(BUILD_CMD) --target generate-files \
+			--output "type=local,dest=$tmp" .; \
 		cp -R "$$tmp"/. .
 
 .PHONY: validate-bind-dir

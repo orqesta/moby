@@ -36,6 +36,9 @@ docker buildx bake all
 # build "complete" binaries for all supported platforms
 docker buildx bake all-cross
 
+# compile Windows engine, client and test artifacts from the same Dockerfile
+DESTDIR=./out docker buildx bake windows-test-binaries
+
 # build non-runnable image wrapping "complete" binaries
 # useful for use with undock and sharing via a registry
 docker buildx bake bin-image
