@@ -345,11 +345,13 @@ WORKDIR /usr/src/tini
 # binary is used when starting containers with the `--init` option.
 ADD https://github.com/krallin/tini.git?ref=v0.19.0&checksum=de40ad007797e0dcd8b7126f27bb87401d224240&keep-git-dir=1 .
 
-FROM native-libc AS tini-build
-WORKDIR /usr/src/tini
+FROM native-libc AS native-tini
 RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
         apt-get update && apt-get install -y --no-install-recommends cmake
+
+FROM native-tini AS tini-build
+WORKDIR /usr/src/tini
 RUN --mount=from=tini-src,src=/usr/src/tini,rw <<EOT
   set -ex
   CC=$(xx-info)-gcc cmake .
@@ -394,8 +396,9 @@ FROM rootlesskit-build AS rootlesskit-linux
 FROM binary-dummy AS rootlesskit-windows
 FROM rootlesskit-${TARGETOS} AS rootlesskit
 
-FROM base AS crun
-# CRUN_VERSION is the version of crun to install in the dev-container.
+# crun is built for the native development host, not the cross target.
+FROM base AS native-crun
+
 RUN --mount=type=cache,sharing=locked,id=moby-crun-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-crun-aptcache,target=/var/cache/apt \
         apt-get update && apt-get install -y --no-install-recommends \
@@ -411,6 +414,8 @@ RUN --mount=type=cache,sharing=locked,id=moby-crun-aptlib,target=/var/lib/apt \
             pkgconf \
             python3 \
             ;
+
+FROM native-crun AS crun
 WORKDIR /tmp/crun-build
 ADD https://github.com/containers/crun.git?ref=1.31&checksum=a84965e1278d08d6c75d5b8a41a3e72a7a11fa5b&keep-git-dir=1 .
 RUN ./autogen.sh && \
@@ -422,14 +427,16 @@ FROM base AS containerutil-src
 WORKDIR /usr/src/containerutil
 ADD https://github.com/docker-archive/windows-container-utility.git?ref=aa1ba87e99b68e0113bd27ec26c60b88f9d4ccd9&checksum=aa1ba87e99b68e0113bd27ec26c60b88f9d4ccd9&keep-git-dir=1 .
 
-FROM native-compiler AS containerutil-build
-WORKDIR /usr/src/containerutil
+FROM native-compiler AS native-containerutil
 ARG TARGETPLATFORM
 RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
         apt-get update && xx-apt-get install -y --no-install-recommends \
             g++ \
             libc6-dev
+
+FROM native-containerutil AS containerutil-build
+WORKDIR /usr/src/containerutil
 RUN --mount=from=containerutil-src,src=/usr/src/containerutil,rw <<EOT
   set -ex
   CC="$(xx-info)-gcc" CXX="$(xx-info)-g++" make
