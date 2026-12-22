@@ -24,10 +24,14 @@ The Docker API exposes endpoints to query and control the network debugging
 tool. CLI integration is provided as a preview, but the implementation is not
 yet considered stable and commands and options may change without notice.
 
-The tool is available into 2 forms:
-1) client only: dockereng/network-diagnostic:onlyclient
-2) docker in docker version: dockereng/network-diagnostic:17.12-dind
-The latter allows to use the tool with a cluster running an engine older than 17.12
+Build the diagnostic images from the repository root with:
+
+```sh
+docker buildx bake network-diagnostic-client
+docker buildx bake network-diagnostic-dind
+```
+
+The client-only image is `orqesta/network-diagnostic-client:local`. The privileged diagnostic image uses the engine built by the same root Dockerfile (`orqesta/network-diagnostic-dind:local`), not an obsolete prebuilt engine.
 
 ## Enable the diagnostic server
 
@@ -189,7 +193,7 @@ change at any time.
 The CLI executable is called `diagnosticClient` and is made available using a
 standalone container.
 
-`docker run --net host dockereng/network-diagnostic:onlyclient -v -net <full network id> -t sd`
+`docker run --net host orqesta/network-diagnostic-client:local -v -net <full network id> -t sd`
 
 The following flags are supported:
 
@@ -213,7 +217,7 @@ that daemon.
 
 ### Container version of the diagnostic tool
 
-The CLI is provided as a container with a 17.12 engine that needs to run using privileged mode.
+The diagnostic container uses the locally built engine and requires privileged mode.
 *NOTE*
 Remember that table operations have ownership, so any `create entry` will be persistent till
 the diagnostic container is part of the swarm.
@@ -223,7 +227,7 @@ the diagnostic container is part of the swarm.
 2.  To run the container, use a command like the following:
 
     ```bash
-    $ docker container run --name net-diagnostic -d --privileged --network host dockereng/network-diagnostic:17.12-dind
+    $ docker container run --name net-diagnostic -d --privileged --network host orqesta/network-diagnostic-dind:local
     ```
 
 3.  Connect to the container using `docker exec -it <container-ID> sh`,
@@ -236,7 +240,7 @@ the diagnostic container is part of the swarm.
 4.  Join the diagnostic container to the swarm, then run the diagnostic CLI within the container.
 
     ```bash
-    $ ./diagnosticClient <flags>...
+    $ diagnosticClient <flags>...
     ```
 
 4.  When finished debugging, leave the swarm and stop the container.
@@ -252,11 +256,11 @@ Remember to use the full network ID, you can easily find that with `docker netwo
 **Service discovery and load balancer:**
 
 ```bash
-$ diagnostiClient -t sd -v -net n8a8ie6tb3wr2e260vxj8ncy4 -a
+$ diagnosticClient -t sd -v -net n8a8ie6tb3wr2e260vxj8ncy4 -a
 ```
 
 **Overlay network:**
 
 ```bash
-$ diagnostiClient -port 2001 -t overlay -v -net n8a8ie6tb3wr2e260vxj8ncy4 -a
+$ diagnosticClient -port 2001 -t overlay -v -net n8a8ie6tb3wr2e260vxj8ncy4 -a
 ```

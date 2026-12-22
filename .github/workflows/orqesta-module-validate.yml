@@ -64,6 +64,20 @@ jobs:
           go -C "$MODULE" mod download
           go -C "$MODULE" mod verify
           git diff --exit-code HEAD -- ':(glob)**/go.mod' ':(glob)**/go.sum'
+      - name: Enforce the single build definition
+        if: ${{ matrix.module == '.' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dockerfiles=$(git ls-files | awk 'tolower($0) ~ /(^|\/)dockerfile($|\.)|\.dockerfile$/')
+          if [ "$dockerfiles" != Dockerfile ]; then
+            printf 'Expected exactly one root Dockerfile; found:\n%s\n' "$dockerfiles" >&2
+            exit 1
+          fi
+      - name: Test network diagnostics
+        if: ${{ matrix.module == '.' }}
+        shell: bash
+        run: go test ./daemon/libnetwork/cmd/ssd
       - name: Test native DinD entrypoint
         if: ${{ matrix.module == '.' }}
         shell: bash

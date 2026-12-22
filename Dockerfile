@@ -7,6 +7,10 @@ ARG GO_VERSION=1.27.4
 ARG SYSTEMD="false"
 ARG FIREWALLD="false"
 ARG DOCKER_STATIC=1
+ARG WINDOWS_BASE_IMAGE=mcr.microsoft.com/windows/servercore
+ARG WINDOWS_BASE_IMAGE_TAG=ltsc2022@sha256:f1a914079973258061ddbc95a9af579eab2ee252a6fddb254b1be5d769761acd
+ARG BUSYBOX_VERSION=FRP-5007-g82accfc19
+ARG BUSYBOX_SHA256SUM=8263abc2aee6b6f3b3c41aa704bee98987bf7b1ea9bce833f75c7bce89ec1602
 
 # delve is currently only supported on linux/amd64, linux/arm64, and linux/ppc64le;
 # https://github.com/go-delve/delve/blob/v1.26.0/pkg/proc/native/support_sentinel.go#L1
@@ -20,15 +24,22 @@ ARG DELVE_SUPPORTED=${DELVE_SUPPORTED#linux/riscv64}
 ARG DELVE_SUPPORTED=${DELVE_SUPPORTED:+"unsupported"}
 ARG DELVE_SUPPORTED=${DELVE_SUPPORTED:-"supported"}
 
+# This native Windows test-fixture target must be first: the Windows legacy
+# builder dispatches stages up to the selected target. Linux BuildKit builds
+# only the reachable Linux-hosted stages below.
+FROM ${WINDOWS_BASE_IMAGE}:${WINDOWS_BASE_IMAGE_TAG} AS windows-busybox
+ARG BUSYBOX_VERSION
+ARG BUSYBOX_SHA256SUM
+SHELL ["powershell", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"]
+RUN New-Item -ItemType Directory -Force C:/bin | Out-Null
+ADD https://github.com/moby/busybox/releases/download/${BUSYBOX_VERSION}/busybox-w64-${BUSYBOX_VERSION}.exe /bin/busybox.exe
+RUN if ((Get-FileHash -Path C:/bin/busybox.exe -Algorithm SHA256).Hash -ne $env:BUSYBOX_SHA256SUM) { throw 'BusyBox checksum mismatch' }
+RUN $applets = & C:/bin/busybox.exe --list; if ($LASTEXITCODE -ne 0) { throw 'BusyBox applet enumeration failed' }; foreach ($applet in $applets) { if ($applet -ne 'busybox') { & cmd /c mklink ('C:\bin\' + $applet + '.exe') 'C:\bin\busybox.exe'; if ($LASTEXITCODE -ne 0) { throw "BusyBox applet link failed: $applet" } } }
+RUN [Environment]::SetEnvironmentVariable('Path', ('C:\bin;' + [Environment]::GetEnvironmentVariable('Path', 'Machine')), 'Machine')
+CMD ["sh"]
+
 # cross compilation helper
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
-
-# dummy stage to make sure the image is built for deps that don't support some
-# architectures
-FROM --platform=$BUILDPLATFORM busybox@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 AS build-dummy
-RUN mkdir -p /build
-FROM scratch AS binary-dummy
-COPY --from=build-dummy /build /build
 
 # base
 FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS base
@@ -126,9 +137,6 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
   CGO_ENABLED=0 xx-go build -mod=readonly -o /build/dlv github.com/go-delve/delve/cmd/dlv
   xx-verify /build/dlv
 EOT
-
-FROM binary-dummy AS delve-unsupported
-FROM delve-${DELVE_SUPPORTED} AS delve
 
 FROM base AS gowinres
 WORKDIR /usr/src/moby-tool
@@ -336,10 +344,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
   xx-verify $verify_flags /build/runc
 EOT
 
-FROM runc-build AS runc-linux
-FROM binary-dummy AS runc-windows
-FROM runc-${TARGETOS} AS runc
-
 # tini
 FROM base AS tini-src
 WORKDIR /usr/src/tini
@@ -362,10 +366,6 @@ RUN --mount=from=tini-src,src=/usr/src/tini,rw <<EOT
   mkdir /build
   mv tini-static /build/docker-init
 EOT
-
-FROM tini-build AS tini-linux
-FROM binary-dummy AS tini-windows
-FROM tini-${TARGETOS} AS tini
 
 # rootlesskit
 FROM native-libc AS rootlesskit-build
@@ -393,10 +393,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 EOT
 COPY --link ./contrib/dockerd-rootless.sh /build/
 COPY --link ./contrib/dockerd-rootless-setuptool.sh /build/
-
-FROM rootlesskit-build AS rootlesskit-linux
-FROM binary-dummy AS rootlesskit-windows
-FROM rootlesskit-${TARGETOS} AS rootlesskit
 
 # crun is built for the native development host, not the cross target.
 FROM base AS native-crun
@@ -447,10 +443,6 @@ RUN --mount=from=containerutil-src,src=/usr/src/containerutil,rw <<EOT
   mv containerutility.exe /build/
 EOT
 
-FROM binary-dummy AS containerutil-linux
-FROM containerutil-build AS containerutil-windows-amd64
-FROM containerutil-windows-${TARGETARCH} AS containerutil-windows
-FROM containerutil-${TARGETOS} AS containerutil
 FROM base AS buildx
 WORKDIR /usr/src/moby-tool
 COPY tools/buildx/go.mod tools/buildx/go.sum ./
@@ -477,20 +469,18 @@ RUN --mount=type=cache,target=/go/pkg/mod \
   xx-verify --static /docker-compose
 EOT
 
-FROM base AS dev-systemd-false
+FROM base AS dev-tools
 COPY --link --from=frozen-images /build/ /docker-frozen-images
-COPY --link --from=delve         /build/ /usr/local/bin/
 COPY --link --from=gowinres      /build/ /usr/local/bin/
-COPY --link --from=tini          /build/ /usr/local/bin/
+COPY --link --from=tini-build          /build/ /usr/local/bin/
 COPY --link --from=registry      /build/ /usr/local/bin/
 
 COPY --link --from=gotestsum     /build/ /usr/local/bin/
 COPY --link --from=golangci_lint /build/ /usr/local/bin/
 COPY --link --from=shfmt         /build/ /usr/local/bin/
-COPY --link --from=runc          /build/ /usr/local/bin/
+COPY --link --from=runc-build          /build/ /usr/local/bin/
 COPY --link --from=containerd    /build/ /usr/local/bin/
-COPY --link --from=rootlesskit   /build/ /usr/local/bin/
-COPY --link --from=containerutil /build/ /usr/local/bin/
+COPY --link --from=rootlesskit-build   /build/ /usr/local/bin/
 COPY --link --from=crun          /build/ /usr/local/bin/
 COPY --link hack/dockerfile/etc/docker/  /etc/docker/
 COPY --link --from=buildx        /buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
@@ -505,6 +495,13 @@ VOLUME /var/lib/docker
 VOLUME /home/unprivilegeduser/.local/share/docker
 # Wrap all commands in the "docker-in-docker" script to allow nested containers
 ENTRYPOINT ["hack/dind"]
+
+# Delve is deliberately absent on architectures it does not support.
+FROM dev-tools AS dev-delve-supported
+COPY --link --from=delve-supported /build/ /usr/local/bin/
+
+FROM dev-tools AS dev-delve-unsupported
+FROM dev-delve-${DELVE_SUPPORTED} AS dev-systemd-false
 
 FROM dev-systemd-false AS dev-systemd-true
 RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
@@ -586,7 +583,17 @@ COPY --link --from=dockercli             /completion.bash /etc/bash_completion.d
 COPY --link --from=dockercli-integration /build/ /usr/local/cli-integration
 
 # Complete the engine's native environment before resolving Go modules.
-FROM native-seccomp AS native-engine
+FROM native-seccomp AS native-engine-linux
+ARG TARGETPLATFORM
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install --no-install-recommends -y \
+            libnftables-dev \
+            libsystemd-dev
+
+# Windows uses the cross compiler, not Linux-only kernel headers and libraries.
+FROM native-compiler AS native-engine-windows
+FROM native-engine-${TARGETOS} AS native-engine
 RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
         apt-get update && apt-get install --no-install-recommends -y \
@@ -594,12 +601,6 @@ RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt 
             lld \
             llvm \
             icoutils
-ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
-        apt-get update && xx-apt-get install --no-install-recommends -y \
-            libnftables-dev \
-            libsystemd-dev
 
 FROM native-engine AS build
 COPY --from=gowinres /build/ /usr/local/bin/
@@ -667,13 +668,19 @@ COPY --from=build /build/ /
 
 # usage:
 # > docker buildx bake all
-FROM scratch AS all
-COPY --link --from=tini          /build/ /
-COPY --link --from=runc          /build/ /
-COPY --link --from=containerd    /build/ /
-COPY --link --from=rootlesskit   /build/ /
-COPY --link --from=containerutil /build/ /
-COPY --link --from=build         /build  /
+FROM scratch AS all-linux
+COPY --link --from=tini-build        /build/ /
+COPY --link --from=runc-build        /build/ /
+COPY --link --from=containerd-linux  /build/ /
+COPY --link --from=rootlesskit-build /build/ /
+COPY --link --from=build             /build/ /
+
+FROM scratch AS all-windows
+COPY --link --from=containerd-windows /build/ /
+COPY --link --from=containerutil-build /build/ /
+COPY --link --from=build              /build/ /
+
+FROM all-${TARGETOS} AS all
 
 
 # Export Windows binaries using the same Linux-hosted cross-compiler as binary-cross.
@@ -708,10 +715,10 @@ COPY --from=buildctl /build/buildctl /buildctl.exe
 # The daemon and tests are compiled on the host by hack/make.sh.
 FROM scratch AS test-integration-deps
 COPY --link --from=base          /usr/local/go/ /usr/local/go/
-COPY --link --from=tini          /build/ /usr/local/bin/
-COPY --link --from=runc          /build/ /usr/local/bin/
+COPY --link --from=tini-build          /build/ /usr/local/bin/
+COPY --link --from=runc-build          /build/ /usr/local/bin/
 COPY --link --from=containerd    /build/ /usr/local/bin/
-COPY --link --from=rootlesskit   /build/ /usr/local/bin/
+COPY --link --from=rootlesskit-build   /build/ /usr/local/bin/
 COPY --link --from=dockercli     /build/ /usr/local/bin/
 COPY --link --from=gotestsum     /build/ /usr/local/bin/
 COPY --link --from=registry      /build/ /usr/local/bin/
@@ -970,6 +977,94 @@ RUN --mount=type=bind,source=cmd/dockerd/winresources,target=/winresources \
 
 FROM scratch AS winresources
 COPY --from=winresources-build /out /
+
+
+# Shared signed base for the auxiliary Linux images.
+FROM debian:trixie-slim@sha256:c85a2732e97694ea77237c61304b3bb410e0e961dd6ee945997a06c788c545bb AS auxiliary-runtime
+COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
+
+FROM auxiliary-runtime AS native-test-fixtures
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM native-test-fixtures AS nnp-test-build
+WORKDIR /src
+COPY contrib/nnp-test/nnp-test.c ./
+RUN mkdir -p /build && gcc -g -Wall -static nnp-test.c -o /build/nnp-test
+
+FROM auxiliary-runtime AS nnp-test
+COPY --from=nnp-test-build --chmod=4755 /build/nnp-test /usr/bin/nnp-test
+
+FROM native-test-fixtures AS syscall-test-build
+ARG TARGETARCH
+WORKDIR /src
+COPY contrib/syscall-test/*.c contrib/syscall-test/exit32.s ./
+RUN <<EOT
+  set -ex
+  mkdir /build
+  for test in userns ns acct setuid setgid socket raw; do
+      gcc -g -Wall -static "$test.c" -o "/build/$test-test"
+  done
+  if [ "$TARGETARCH" = amd64 ]; then
+      gcc -s -m32 -nostdlib exit32.s -o /build/exit32-test
+  fi
+EOT
+
+FROM auxiliary-runtime AS syscall-test
+COPY --from=syscall-test-build /build/ /usr/bin/
+
+FROM base AS network-tools-build
+WORKDIR /usr/src/moby
+ARG TARGETPLATFORM
+RUN --mount=type=bind,target=.,rw \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=network-tools-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/diagnosticClient ./daemon/libnetwork/cmd/diagnostic
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/testMain ./daemon/libnetwork/cmd/networkdb-test
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/ssd ./daemon/libnetwork/cmd/ssd
+  xx-verify --static /build/diagnosticClient
+  xx-verify --static /build/testMain
+  xx-verify --static /build/ssd
+EOT
+
+FROM auxiliary-runtime AS network-http-runtime
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM network-http-runtime AS network-diagnostic-client
+COPY --from=network-tools-build /build/diagnosticClient /usr/local/bin/diagnosticClient
+ENTRYPOINT ["/usr/local/bin/diagnosticClient"]
+
+FROM dind AS network-diagnostic-dind
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+ENV DIND_CLIENT=true
+COPY daemon/libnetwork/cmd/diagnostic/daemon.json /etc/docker/daemon.json
+COPY --from=network-tools-build /build/diagnosticClient /usr/local/bin/diagnosticClient
+
+FROM network-http-runtime AS networkdb-test
+WORKDIR /app
+COPY --from=network-tools-build /build/testMain /app/testMain
+ENTRYPOINT ["/app/testMain"]
+
+FROM auxiliary-runtime AS network-ssd
+RUN apt-get update && apt-get install -y --no-install-recommends iptables \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=network-tools-build /build/ssd /usr/local/bin/ssd
+ENTRYPOINT ["/usr/local/bin/ssd"]
+
+FROM network-ssd AS network-support
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    util-linux iproute2 iputils-ping ipvsadm conntrack jq bash \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=dockercli /build/docker /usr/local/bin/docker
+COPY --chmod=0755 daemon/libnetwork/support/support.sh /usr/local/bin/network-support
+ENTRYPOINT ["/usr/local/bin/network-support"]
 
 # usage:
 # > make shell

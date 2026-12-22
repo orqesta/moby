@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+SSD=false
+
 while getopts ":s" opt; do
 	case $opt in
 		s)
@@ -8,17 +10,15 @@ while getopts ":s" opt; do
 	esac
 done
 
-SSD="${SSD:-false}"
-
-# Required tools
-DOCKER="${DOCKER:-docker}"
-NSENTER="${NSENTER:-nsenter}"
-BRIDGE="${BRIDGE:-bridge}"
-IPTABLES="${IPTABLES:-iptables}"
-IPVSADM="${IPVSADM:-ipvsadm}"
-IP="${IP:-ip}"
-SSDBIN="${SSDBIN:-ssd}"
-JQ="${JQ:-jq}"
+# Required tools are provided by the network-support target.
+DOCKER=docker
+NSENTER=nsenter
+BRIDGE=bridge
+IPTABLES=iptables
+IPVSADM=ipvsadm
+IP=ip
+SSDBIN=ssd
+JQ=jq
 
 networks=0
 containers=0
@@ -33,12 +33,12 @@ function die() {
 
 function echo_and_run() {
 	echo "#" "$@"
-	eval $(printf '%q ' "$@") < /dev/stdout
+	"$@"
 }
 
 function check_ip_overlap() {
 	inspect=$1
-	overlap=$(echo "$inspect_output" | grep "EndpointIP\|VIP" | cut -d':' -f2 | sort | uniq -c | grep -v "1 ")
+	overlap=$(printf '%s\n' "$inspect" | grep "EndpointIP\|VIP" | cut -d':' -f2 | sort | uniq -c | grep -v "1 ")
 	if [ ! -z "$overlap" ]; then
 		echo -e "\n\n*** OVERLAP on Network ${networkID} ***"
 		echo -e "${overlap} \n\n"
@@ -48,18 +48,11 @@ function check_ip_overlap() {
 	fi
 }
 
-type -P ${DOCKER} > /dev/null || echo "This tool requires the docker binary"
-type -P ${NSENTER} > /dev/null || echo "This tool requires nsenter"
-type -P ${BRIDGE} > /dev/null || echo "This tool requires bridge"
-type -P ${IPTABLES} > /dev/null || echo "This tool requires iptables"
-type -P ${IPVSADM} > /dev/null || echo "This tool requires ipvsadm"
-type -P ${IP} > /dev/null || echo "This tool requires ip"
-type -P ${JQ} > /dev/null || echo "This tool requires jq"
-
-if ${DOCKER} network inspect --help | grep -q -- --verbose; then
-	NETINSPECT_VERBOSE_SUPPORT="--verbose"
-else
-	NETINSPECT_VERBOSE_SUPPORT=""
+for tool in "$DOCKER" "$NSENTER" "$BRIDGE" "$IPTABLES" "$IPVSADM" "$IP" "$JQ"; do
+    command -v "$tool" >/dev/null || die "Required tool missing: $tool"
+done
+if [ "$SSD" = true ]; then
+    command -v "$SSDBIN" >/dev/null || die "Required tool missing: $SSDBIN"
 fi
 
 echo "Host iptables"
@@ -79,9 +72,9 @@ for networkID in $(${DOCKER} network ls --no-trunc --filter driver=overlay -q) "
 	echo "nnn Network ${networkID}"
 	if [ "${networkID}" != "ingress_sbox" ]; then
 		nspath=($(ls ${NSDIR}/*${networkID:0:9}*))
-		inspect_output=$(${DOCKER} network inspect ${NETINSPECT_VERBOSE_SUPPORT} ${networkID})
+		inspect_output=$(${DOCKER} network inspect --verbose ${networkID})
 		echo "$inspect_output"
-		check_ip_overlap $inspect_output
+		check_ip_overlap "$inspect_output"
 	else
 		nspath=(${NSDIR}/${networkID})
 	fi

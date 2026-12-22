@@ -15,7 +15,7 @@ env:
   GO_VERSION: "1.27.4"
   TEST_REPEAT: "10"
   WINDOWS_BASE_IMAGE: mcr.microsoft.com/windows/servercore
-  WINDOWS_BASE_TAG_2025: ltsc2025
+  WINDOWS_BASE_TAG_2025: ltsc2025@sha256:a43c2d41a3d6e940dec865731e2f5db5c3e03f705f5300ef0b5817d3e01ecfb1
 
 jobs:
   detect-tests:
@@ -188,19 +188,20 @@ jobs:
         env:
           DOCKER_HOST: npipe:////./pipe/docker_engine
       -
-        name: Building contrib/busybox
+        name: Build Windows BusyBox fixture
         run: |
           $maxRetries = 5
           for ($i = 1; $i -le $maxRetries; $i++) {
             & "${{ env.BIN_OUT }}\docker" build -t busybox `
               --build-arg WINDOWS_BASE_IMAGE `
               --build-arg WINDOWS_BASE_IMAGE_TAG `
-              .\contrib\busybox\
+              --target windows-busybox `
+              .
             if ($LASTEXITCODE -eq 0) {
               break
             }
             if ($i -eq $maxRetries) {
-              Write-Error "Failed to build contrib/busybox after $maxRetries attempts"
+              Write-Error "Failed to build the Windows BusyBox fixture after $maxRetries attempts"
               exit 1
             }
             $delay = 15 * $i

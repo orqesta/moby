@@ -106,4 +106,4 @@ This fork participates in [Orqesta's Go-first architecture](https://github.com/o
 
 All compatible Go libraries and tools should be compiled from native module manifests and verified checksums. Dockerfile stages prepare the necessary platform base, C/CGO toolchain and system libraries before Go module resolution. Non-Go prerequisites are isolated to the extent possible; the longer-term direction is to replace them with Go implementations where feasible, without compromising compatibility or security.
 
-The migration is in progress. See [Orqesta integration and build conventions](docs/orqesta-integration.md) for the current implementation, remaining exceptions and fork-specific SwarmKit integration.
+A single root multistage Dockerfile defines every project image and build target. Platform-specific targets share native prerequisites and verified Go Modules; test inputs are data, not alternate build definitions. The migration is in progress. See [Orqesta integration and build conventions](docs/orqesta-integration.md) for the current implementation, remaining exceptions and fork-specific SwarmKit integration.

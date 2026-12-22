@@ -248,3 +248,53 @@ target "govulncheck" {
   no-cache-filter = ["govulncheck-run"]
   output = ["${DESTDIR}"]
 }
+
+# Auxiliary Linux images share the root Dockerfile and pinned native base.
+target "nnp-test" {
+  inherits = ["_common"]
+  target = "nnp-test"
+  tags = ["orqesta/nnp-test:local"]
+  output = ["type=docker"]
+}
+
+target "syscall-test" {
+  inherits = ["_common"]
+  target = "syscall-test"
+  tags = ["orqesta/syscall-test:local"]
+  output = ["type=docker"]
+}
+
+target "network-diagnostic-client" {
+  inherits = ["_common"]
+  target = "network-diagnostic-client"
+  tags = ["orqesta/network-diagnostic-client:local"]
+  output = ["type=docker"]
+}
+
+target "network-diagnostic-dind" {
+  inherits = ["_common"]
+  target = "network-diagnostic-dind"
+  tags = ["orqesta/network-diagnostic-dind:local"]
+  output = ["type=docker"]
+}
+
+target "networkdb-test" {
+  inherits = ["_common"]
+  target = "networkdb-test"
+  tags = ["orqesta/networkdb-test:local"]
+  output = ["type=docker"]
+}
+
+target "network-ssd" {
+  inherits = ["_common"]
+  target = "network-ssd"
+  tags = ["orqesta/network-ssd:local"]
+  output = ["type=docker"]
+}
+
+target "network-support" {
+  inherits = ["_common"]
+  target = "network-support"
+  tags = ["orqesta/network-support:local"]
+  output = ["type=docker"]
+}
