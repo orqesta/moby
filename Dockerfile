@@ -402,35 +402,6 @@ EOT
 COPY --link ./contrib/dockerd-rootless.sh /build/
 COPY --link ./contrib/dockerd-rootless-setuptool.sh /build/
 
-# crun is a native test-runtime prerequisite for the development host.
-# Trixie ships 1.21-1, which remains affected by CVE-2026-30892 and
-# CVE-2026-47766. Retain the single verified 1.31 source build until a
-# compatible, security-equivalent package is available in this distribution.
-FROM base AS native-crun
-
-RUN --mount=type=cache,sharing=locked,id=moby-crun-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-crun-aptcache,target=/var/cache/apt \
-        apt-get update && apt-get install -y --no-install-recommends \
-            autoconf \
-            automake \
-            build-essential \
-            libcap-dev \
-            libjson-c-dev \
-            libprotobuf-c-dev \
-            libseccomp-dev \
-            libsystemd-dev \
-            libtool \
-            pkgconf \
-            python3 \
-            ;
-
-FROM native-crun AS crun
-WORKDIR /tmp/crun-build
-ADD https://github.com/containers/crun.git?ref=1.31&checksum=a84965e1278d08d6c75d5b8a41a3e72a7a11fa5b&keep-git-dir=1 .
-RUN ./autogen.sh && \
-    ./configure --bindir=/build && \
-    make -j install
-
 # Windows account SID utility: standard-library Windows API calls, no CGO.
 FROM base AS containerutility-build
 WORKDIR /usr/src/moby
@@ -472,6 +443,15 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 EOT
 
 FROM base AS dev-tools
+# Install the native OCI compatibility runtime and its shared libraries using
+# the same signed Debian snapshot as the other system dependencies.
+# This version is for functional testing only; security updates are required
+# before merging or distributing the development image.
+RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-dev-aptcache,target=/var/cache/apt \
+        apt-get -o APT::Update::Error-Mode=any update && apt-get install -y --no-install-recommends crun=1.21-1 \
+        && test "$(dpkg-query -W -f='${Version}' crun)" = '1.21-1' \
+        && /usr/bin/crun --version
 COPY --link --from=frozen-images /build/ /docker-frozen-images
 COPY --link --from=gowinres      /build/ /usr/local/bin/
 COPY --link --from=native-init          /build/ /usr/local/bin/
@@ -483,7 +463,6 @@ COPY --link --from=shfmt         /build/ /usr/local/bin/
 COPY --link --from=runc-build          /build/ /usr/local/bin/
 COPY --link --from=containerd    /build/ /usr/local/bin/
 COPY --link --from=rootlesskit-build   /build/ /usr/local/bin/
-COPY --link --from=crun          /build/ /usr/local/bin/
 COPY --link hack/dockerfile/etc/docker/  /etc/docker/
 COPY --link --from=buildx        /buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --link --from=compose       /docker-compose /usr/libexec/docker/cli-plugins/docker-compose
@@ -556,7 +535,6 @@ RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
             libnftables-dev \
             libnl-3-200 \
             libprotobuf-c1 \
-            libyajl2 \
             nano \
             net-tools \
             netcat-openbsd \
