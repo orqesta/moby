@@ -58,7 +58,10 @@ jobs:
         uses: ./.github/actions/setup-runner
       -
         name: Set up tracing
-        uses: ./.github/actions/setup-tracing
+        id: setup-otel
+        uses: ./.github/actions/tracing
+        with:
+          operation: start
       -
         name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -78,10 +81,15 @@ jobs:
         run: |
           make TEST_SKIP_INTEGRATION_CLI=1 -o build test-docker-py
       -
+        name: Stop tracing
+        if: ${{ always() && steps.setup-otel.outcome != 'skipped' && steps.setup-otel.outcome != '' }}
+        uses: ./.github/actions/tracing
+        with:
+          operation: stop
+      -
         name: Prepare reports
         if: always()
         run: |
-          docker stop otelcol
           mkdir -p bundles /tmp/reports
           find bundles \( -path '*/root' -o -path '*/root/*' \) -prune -o -type f \( -name '*-report.json' -o -name '*.log' -o -name '*.out' -o -name '*.prof' -o -name '*-report.xml' \) -print0 | sudo tar --null --files-from=- -czf /tmp/reports.tar.gz
           tar -xzf /tmp/reports.tar.gz -C /tmp/reports
@@ -197,7 +205,10 @@ jobs:
         uses: ./.github/actions/setup-runner
       -
         name: Set up tracing
-        uses: ./.github/actions/setup-tracing
+        id: setup-otel
+        uses: ./.github/actions/tracing
+        with:
+          operation: start
       -
         name: Prepare
         env:
@@ -261,6 +272,12 @@ jobs:
           TEST_SKIP_INTEGRATION_CLI: 1
           TESTCOVERAGE: 1
       -
+        name: Stop tracing
+        if: ${{ always() && steps.setup-otel.outcome != 'skipped' && steps.setup-otel.outcome != '' }}
+        uses: ./.github/actions/tracing
+        with:
+          operation: stop
+      -
         name: Prepare reports
         if: always()
         env:
@@ -274,7 +291,6 @@ jobs:
           reportsPath="/tmp/reports/$reportsName"
           echo "TESTREPORTS_NAME=$reportsName" >> $GITHUB_ENV
           
-          docker stop otelcol
           mkdir -p bundles $reportsPath
           find bundles \( -path '*/root' -o -path '*/root/*' \) -prune -o -type f \( -name '*-report.json' -o -name '*.log' -o -name '*.out' -o -name '*.prof' -o -name '*-report.xml' \) -print0 | sudo tar --null --files-from=- -czf /tmp/reports.tar.gz
           tar -xzf /tmp/reports.tar.gz -C $reportsPath
@@ -459,7 +475,10 @@ jobs:
         uses: ./.github/actions/setup-runner
       -
         name: Set up tracing
-        uses: ./.github/actions/setup-tracing
+        id: setup-otel
+        uses: ./.github/actions/tracing
+        with:
+          operation: start
       -
         name: Prepare
         env:
@@ -498,6 +517,12 @@ jobs:
           TESTCOVERAGE: 1
           TESTFLAGS: "-test.run (${{ matrix.test }})/"
       -
+        name: Stop tracing
+        if: ${{ always() && steps.setup-otel.outcome != 'skipped' && steps.setup-otel.outcome != '' }}
+        uses: ./.github/actions/tracing
+        with:
+          operation: stop
+      -
         name: Prepare reports
         if: always()
         env:
@@ -507,7 +532,6 @@ jobs:
           reportsPath=/tmp/reports/$reportsName
           echo "TESTREPORTS_NAME=$reportsName" >> $GITHUB_ENV
           
-          docker stop otelcol
           mkdir -p bundles $reportsPath
           echo "$MATRIX_TEST" | tr -s '|' '\n' | tee -a "$reportsPath/tests.txt"
           find bundles \( -path '*/root' -o -path '*/root/*' \) -prune -o -type f \( -name '*-report.json' -o -name '*.log' -o -name '*.out' -o -name '*.prof' -o -name '*-report.xml' \) -print0 | sudo tar --null --files-from=- -czf /tmp/reports.tar.gz
