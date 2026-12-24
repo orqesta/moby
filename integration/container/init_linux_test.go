@@ -1,6 +1,7 @@
 package container
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -37,4 +38,23 @@ while :; do sleep 0.1; done
 			assert.Equal(t, inspect.Container.State.ExitCode, 47)
 		})
 	}
+}
+
+// The init and its one child must fit inside the configured task limit.
+func TestDockerInitPidsLimit(t *testing.T) {
+	skip.If(t, testEnv.DaemonInfo.OSType != "linux")
+	skip.If(t, testEnv.DaemonInfo.CgroupDriver == "none")
+	skip.If(t, !testEnv.DaemonInfo.PidsLimit)
+	ctx, cancel := context.WithTimeout(setupTest(t), 30*time.Second)
+	defer cancel()
+	apiClient := testEnv.APIClient()
+	enabled := true
+	limit := int64(2)
+	result := container.RunAttach(ctx, t, apiClient, func(c *container.TestContainerConfig) {
+		c.HostConfig.Init = &enabled
+		c.HostConfig.PidsLimit = &limit
+		c.Config.Cmd = []string{"sh", "-c", "test \"$PPID\" = 1 && echo init-ready"}
+	})
+	assert.Equal(t, result.ExitCode, 0)
+	assert.Equal(t, result.Stdout.String(), "init-ready\n")
 }

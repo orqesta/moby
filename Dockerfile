@@ -347,27 +347,32 @@ RUN --mount=type=cache,target=/go/pkg/mod \
   xx-verify $verify_flags /build/runc
 EOT
 
-# tini
-FROM base AS tini-src
-WORKDIR /usr/src/tini
-# TINI_VERSION specifies the version of tini (docker-init) to build. This
-# binary is used when starting containers with the `--init` option.
-ADD https://github.com/krallin/tini.git?ref=v0.19.0&checksum=de40ad007797e0dcd8b7126f27bb87401d224240&keep-git-dir=1 .
-
-FROM native-libc AS native-tini
-RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
-        apt-get update && apt-get install -y --no-install-recommends cmake
-
-FROM native-tini AS tini-build
-WORKDIR /usr/src/tini
-RUN --mount=from=tini-src,src=/usr/src/tini,rw <<EOT
+# Tini is a native system prerequisite. Obtain the static executable for
+# the requested architecture from the signed Debian snapshot, without
+# installing or executing foreign-architecture packages on the build host.
+FROM base AS native-init
+ARG TARGETPLATFORM
+WORKDIR /tmp/tini-package
+RUN <<EOT
   set -ex
-  CC=$(xx-info)-gcc cmake .
-  make tini-static
-  xx-verify --static tini-static
-  mkdir /build
-  mv tini-static /build/docker-init
+  test "$(xx-info os)" = linux
+  arch=$(xx-info debian-arch)
+  version=0.19.0-3+b8
+  if [ "$arch" != "$(dpkg --print-architecture)" ]; then
+      dpkg --add-architecture "$arch"
+  fi
+  apt-get update
+  apt-get download "tini:$arch=$version"
+  set -- tini_*.deb
+  test "$#" -eq 1
+  test -f "$1"
+  test "$(dpkg-deb -f "$1" Package)" = tini
+  test "$(dpkg-deb -f "$1" Architecture)" = "$arch"
+  test "$(dpkg-deb -f "$1" Version)" = "$version"
+  dpkg-deb -x "$1" extracted
+  install -D -m 0755 extracted/usr/bin/tini-static /build/docker-init
+  xx-verify --static /build/docker-init
+  rm -rf extracted "$1" /var/lib/apt/lists/*
 EOT
 
 # rootlesskit
@@ -397,7 +402,10 @@ EOT
 COPY --link ./contrib/dockerd-rootless.sh /build/
 COPY --link ./contrib/dockerd-rootless-setuptool.sh /build/
 
-# crun is built for the native development host, not the cross target.
+# crun is a native test-runtime prerequisite for the development host.
+# Trixie ships 1.21-1, which remains affected by CVE-2026-30892 and
+# CVE-2026-47766. Retain the single verified 1.31 source build until a
+# compatible, security-equivalent package is available in this distribution.
 FROM base AS native-crun
 
 RUN --mount=type=cache,sharing=locked,id=moby-crun-aptlib,target=/var/lib/apt \
@@ -466,7 +474,7 @@ EOT
 FROM base AS dev-tools
 COPY --link --from=frozen-images /build/ /docker-frozen-images
 COPY --link --from=gowinres      /build/ /usr/local/bin/
-COPY --link --from=tini-build          /build/ /usr/local/bin/
+COPY --link --from=native-init          /build/ /usr/local/bin/
 COPY --link --from=registry      /build/ /usr/local/bin/
 
 COPY --link --from=gotestsum     /build/ /usr/local/bin/
@@ -668,7 +676,7 @@ COPY --from=build /build/ /
 # usage:
 # > docker buildx bake all
 FROM scratch AS all-linux
-COPY --link --from=tini-build        /build/ /
+COPY --link --from=native-init        /build/ /
 COPY --link --from=runc-build        /build/ /
 COPY --link --from=containerd-linux  /build/ /
 COPY --link --from=rootlesskit-build /build/ /
@@ -715,7 +723,7 @@ COPY --from=buildctl /build/buildctl /buildctl.exe
 # The daemon and tests are compiled on the host by hack/make.sh.
 FROM scratch AS test-integration-deps
 COPY --link --from=base          /usr/local/go/ /usr/local/go/
-COPY --link --from=tini-build          /build/ /usr/local/bin/
+COPY --link --from=native-init          /build/ /usr/local/bin/
 COPY --link --from=runc-build          /build/ /usr/local/bin/
 COPY --link --from=containerd    /build/ /usr/local/bin/
 COPY --link --from=rootlesskit-build   /build/ /usr/local/bin/
