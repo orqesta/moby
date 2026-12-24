@@ -42,13 +42,14 @@ env:
 jobs:
   validate-dco:
     permissions:
+      contents: read
       pull-requests: read
     uses: ./.github/workflows/.dco.yml
 
   build-windows:
     runs-on: ubuntu-26.04
     timeout-minutes: 120
-    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    if: ${{ needs.validate-dco.outputs.windows != 'false' && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
     needs:
       - validate-dco
     steps:
@@ -79,7 +80,7 @@ jobs:
   prepare-integration:
     runs-on: ubuntu-26.04
     needs: validate-dco
-    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    if: ${{ needs.validate-dco.outputs.windows != 'false' && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
     timeout-minutes: 120 # guardrails timeout for the whole job
     outputs:
       matrix: ${{ steps.tests.outputs.matrix }}
@@ -276,7 +277,7 @@ jobs:
 
   detect-tests:
     needs: validate-dco
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
+    if: ${{ needs.validate-dco.outputs.windows != 'false' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci/validate-only'))) }}
     # Test detection only needs git, so run it on Linux; it is cheaper and
     # avoids CRLF line endings that break sourcing the bash helpers, as the
     # Windows runners check out with core.autocrlf=true.

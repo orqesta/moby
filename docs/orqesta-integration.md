@@ -76,3 +76,7 @@ The official `protoc` compiler is provisioned in the isolated generation target 
 ## Validation boundary
 
 A successful build or CI run demonstrates the corresponding compile and test scope. It does not establish that an Orqesta-built Docker Engine has passed end-to-end single-node or multi-node deployment tests. The newer SwarmKit event-transport changes must be integrated and validated separately.
+
+### Pull request validation scope
+
+The existing DCO workflow determines the scope of PR validation from the complete, paginated changed-file list, checking the base and head revisions before and after the query. Only explicitly unrelated inputs can omit build jobs: documentation-only changes under `docs/` do not require binary builds or integration suites; Linux-only CI changes do not require the native Windows test workflow's build jobs; CI-only changes unrelated to binary packaging do not require the separate binary-image build. Shared code, dependency manifests, the root Dockerfile, changes to the scope policy itself, and unknown or incomplete file lists require full validation. Renames include both paths. Security analysis, DCO, PR metadata checks, required aggregate checks, push, tag, scheduled and manual coverage are preserved. The workflow entry points remain visible rather than using path filters that may leave required checks pending. The general validation matrix excludes `go-modules`, which already has its own consolidated job.

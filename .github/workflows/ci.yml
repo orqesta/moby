@@ -37,10 +37,12 @@ env:
 jobs:
   validate-dco:
     permissions:
+      contents: read
       pull-requests: read
     uses: ./.github/workflows/.dco.yml
 
   build:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.runner == 'ubuntu-26.04' && matrix.target == 'binary' && 60 || 20 }}
     env:
@@ -94,7 +96,7 @@ jobs:
   prepare-cross:
     runs-on: ubuntu-26.04
     timeout-minutes: 20 # guardrails timeout for the whole job
-    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    if: ${{ needs.validate-dco.outputs.ci != 'false' && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
     needs:
       - validate-dco
     outputs:
@@ -188,7 +190,7 @@ jobs:
   build-dind:
     runs-on: ubuntu-26.04
     timeout-minutes: 120 # guardrails timeout for the whole job
-    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    if: ${{ needs.validate-dco.outputs.ci != 'false' && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
     needs:
       - validate-dco
     steps:
@@ -208,8 +210,10 @@ jobs:
             *.output=type=cacheonly
 
   module-validate:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 90
+    needs: validate-dco
     container:
       image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
     env:
@@ -237,6 +241,7 @@ jobs:
         run: go test ./cmd/dind-entrypoint
 
   build-dev:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 120 # guardrails timeout for the whole job
     needs:
@@ -347,6 +352,7 @@ jobs:
       runnerSuffix: ${{ matrix.runnerSuffix }}
 
   validate-prepare:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10 # guardrails timeout for the whole job
     needs:
@@ -363,7 +369,7 @@ jobs:
         run: |
           # Select all validate scripts, excluding checks that are already run
           # elsewhere and/or require pull-request metadata (dco, pr-gh-references).
-          scripts=$(cd ./hack/validate && jq -nc '$ARGS.positional - ["all", "default", "dco", "pr-gh-references"] | map(select(test("[.]")|not)) + ["generate-files"]' --args *)
+          scripts=$(cd ./hack/validate && jq -nc '$ARGS.positional - ["all", "default", "dco", "pr-gh-references", "go-modules"] | map(select(test("[.]")|not)) + ["generate-files"]' --args *)
           echo "matrix=$scripts" >> $GITHUB_OUTPUT
           echo "$scripts"
 
@@ -413,6 +419,7 @@ jobs:
           make -o build "validate-${SCRIPT}"
 
   validate-api-swagger:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10 # guardrails timeout for the whole job
     defaults:
@@ -434,7 +441,7 @@ jobs:
   smoke-prepare:
     runs-on: ubuntu-26.04
     timeout-minutes: 10 # guardrails timeout for the whole job
-    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    if: ${{ needs.validate-dco.outputs.ci != 'false' && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
     needs:
       - validate-dco
     outputs:
@@ -595,6 +602,7 @@ jobs:
         working-directory: buildkit
 
   vm:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
     needs:
       - validate-dco
     uses: ./.github/workflows/.vm.yml
@@ -628,10 +636,14 @@ jobs:
       - cross
     steps:
       - name: Check binary build results
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || needs.build.result != 'success' }}
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || needs.validate-dco.result != 'success' || (needs.validate-dco.outputs.ci != 'false' && needs.build.result != 'success') || (needs.validate-dco.outputs.ci == 'false' && needs.build.result != 'skipped') }}
         run: exit 1
       - name: Report success
+        if: needs.validate-dco.outputs.ci != 'false'
         run: echo "Binary builds completed successfully"
+      - name: Report documentation-only scope
+        if: needs.validate-dco.outputs.ci == 'false'
+        run: echo "Binary builds not applicable to documentation-only changes"
 
   success:
     name: CI Build Success
