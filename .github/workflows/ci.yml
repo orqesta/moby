@@ -240,6 +240,43 @@ jobs:
         shell: bash
         run: go test ./cmd/dind-entrypoint
 
+  ci-tools:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    needs:
+      - validate-dco
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+      -
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: ${{ env.SETUP_BUILDX_VERSION }}
+          driver-opts: image=${{ env.SETUP_BUILDKIT_IMAGE }}
+          buildkitd-flags: --debug
+      -
+        name: Build CI tools for Linux hosts
+        run: docker buildx bake ci-tools-amd64 ci-tools-arm64
+      -
+        name: Publish CI tools (amd64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-tools-amd64
+          path: ./bundles/ci-tools-amd64/*
+          if-no-files-found: error
+          retention-days: 1
+      -
+        name: Publish CI tools (arm64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-tools-arm64
+          path: ./bundles/ci-tools-arm64/*
+          if-no-files-found: error
+          retention-days: 1
+
   build-dev:
     if: ${{ needs.validate-dco.outputs.ci != 'false' }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
@@ -304,6 +341,7 @@ jobs:
     name: test (${{ matrix.arch }}, ${{ matrix.storage }})
     if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
     needs:
+      - ci-tools
       - build-dev
       - validate-dco
     uses: ./.github/workflows/.test.yml
@@ -336,6 +374,7 @@ jobs:
       id-token: write # needed for CodeCov; https://github.com/codecov/codecov-action/blob/v7.1.1/README.md#using-oidc
     if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
     needs:
+      - ci-tools
       - build-dev
       - validate-dco
     uses: ./.github/workflows/.test-unit.yml
@@ -604,6 +643,7 @@ jobs:
   vm:
     if: ${{ needs.validate-dco.outputs.ci != 'false' }}
     needs:
+      - ci-tools
       - validate-dco
     uses: ./.github/workflows/.vm.yml
     strategy:
@@ -653,6 +693,7 @@ jobs:
     needs:
       - build-binary
       - module-validate
+      - ci-tools
       - govulncheck
       - build-dind
       - build-dev

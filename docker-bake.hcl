@@ -158,6 +158,19 @@ target "windows-buildkit-binaries" {
   output = [bindir("windows-buildkit-binaries")]
 }
 
+# Reporting and test discovery run on Linux CI hosts, including the Windows workflow.
+target "ci-tools-amd64" {
+  target = "ci-tools"
+  platforms = ["linux/amd64"]
+  output = [bindir("ci-tools-amd64")]
+}
+
+target "ci-tools-arm64" {
+  target = "ci-tools"
+  platforms = ["linux/arm64"]
+  output = [bindir("ci-tools-arm64")]
+}
+
 target "winresources" {
   target = "winresources"
   platforms = ["windows/amd64"]

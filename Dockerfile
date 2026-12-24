@@ -226,6 +226,37 @@ RUN --mount=type=cache,target=/root/.cache/go-build,id=gotestsum-build-$TARGETPL
   CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/gotestsum gotest.tools/gotestsum
   xx-verify --static /build/gotestsum
 EOT
+# CI reporting and test discovery use the same verified module builds.
+FROM base AS teststat
+WORKDIR /usr/src/moby-tool
+COPY tools/teststat/go.mod tools/teststat/go.sum ./
+ARG TARGETPLATFORM
+RUN --mount=type=cache,target=/root/.cache/go-build,id=teststat-build-$TARGETPLATFORM \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/teststat github.com/vearutop/teststat
+  xx-verify --static /build/teststat
+EOT
+
+FROM base AS gotestlist
+WORKDIR /usr/src/moby-tool
+COPY tools/gotestlist/go.mod tools/gotestlist/go.sum ./
+ARG TARGETPLATFORM
+RUN --mount=type=cache,target=/root/.cache/go-build,id=gotestlist-build-$TARGETPLATFORM \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/gotestlist github.com/crazy-max/gotestlist/cmd/gotestlist
+  xx-verify --static /build/gotestlist
+EOT
+
+FROM scratch AS ci-tools
+COPY --from=teststat /build/teststat /teststat
+COPY --from=gotestlist /build/gotestlist /gotestlist
+
 FROM base AS shfmt
 WORKDIR /usr/src/moby-tool
 COPY tools/shfmt/go.mod tools/shfmt/go.sum ./

@@ -230,12 +230,6 @@ jobs:
         name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       -
-        name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      -
         name: Prepare reports
         run: |
           TEMPLATE="${{ env.TEMPLATE_NAME }}"
@@ -248,11 +242,10 @@ jobs:
           pattern: test-reports-integration-${{ env.TESTREPORTS_NAME }}
           merge-multiple: true
       -
-        name: Install teststat
-        run: |
-          go -C tools/teststat mod download
-          go -C tools/teststat mod verify
-          go -C tools/teststat install -mod=readonly github.com/vearutop/teststat
+        name: Download CI tools
+        uses: ./.github/actions/ci-tools
+        with:
+          architecture: amd64
       -
         name: Create summary
         run: |

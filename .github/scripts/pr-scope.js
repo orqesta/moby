@@ -25,8 +25,9 @@ const windowsCI = new Set([
   '.github/actions/ensure-windows-docker/action.yml',
   '.github/actions/setup-windows-test-daemon/action.yml',
 ]);
-const tracingCI = new Set([
+const sharedCI = new Set([
   '.github/actions/tracing/action.yml',
+  '.github/actions/ci-tools/action.yml',
   'otelcol-ci-config.yml',
 ]);
 const documentation = path => /^docs\/.+\.(md|png)$/.test(path);
@@ -52,7 +53,7 @@ function classify(files, expected) {
   return {
     ci: paths.some(path => !documentation(path)),
     windows: paths.some(path => !documentation(path) && !metadata.has(path) && !linuxCI.has(path)),
-    bin_image: paths.some(path => !documentation(path) && !metadata.has(path) && !linuxCI.has(path) && !windowsCI.has(path) && !tracingCI.has(path)),
+    bin_image: paths.some(path => !documentation(path) && !metadata.has(path) && !linuxCI.has(path) && !windowsCI.has(path) && !sharedCI.has(path)),
   };
 }
 
