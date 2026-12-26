@@ -13,6 +13,19 @@ BINARY_FULLNAME="$BINARY_NAME$BINARY_EXTENSION"
 
 source "${MAKEDIR}/.go-autogen"
 
+# Windows resource generation runs on the build host, not the target.
+if [ "$(go env GOOS)" = "windows" ]; then
+	command -v go-winres >/dev/null
+	command -v wrestool >/dev/null
+	GOENV=off GOOS= GOARCH= GOAMD64= GOARM= GOARM64= CGO_ENABLED=0 \
+		go run -mod=readonly ./cmd/dockerd/winresources/generate \
+		-config ./cmd/dockerd/winresources/resource-config.json \
+		-output ./cmd/dockerd/winresources/winres.json \
+		-version "$VERSION" -commit "$GITCOMMIT" -product "$PRODUCT" \
+		-packager "$PACKAGER_NAME" -filename "$BINARY_FULLNAME" -build-time "$BUILDTIME"
+	go generate -v "$GO_PACKAGE"
+fi
+
 (
 	if [ "$(go env GOOS)/$(go env GOARCH)" != "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" ]; then
 		# must be cross-compiling!
@@ -97,13 +110,10 @@ source "${MAKEDIR}/.go-autogen"
 
 	# Verify that the built binary contains windows resources
 	if [ "$(go env GOOS)" = "windows" ]; then
-		if command -v wrestool > /dev/null 2>&1; then
-			if ! wrestool -l "$DEST/$BINARY_FULLNAME" | grep -q -- '--type='; then
-				echo "No resources found in $DEST/$BINARY_FULLNAME"
-				exit 1
-			fi
-		else
-			echo "WARNING: wrestool not found, skipping resources check"
+		resources=$(wrestool -l "$DEST/$BINARY_FULLNAME")
+		if ! grep -q -- '--type=' <<< "$resources"; then
+			echo "No resources found in $DEST/$BINARY_FULLNAME" >&2
+			exit 1
 		fi
 	fi
 )
