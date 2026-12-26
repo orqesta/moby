@@ -94,10 +94,9 @@ case "$TESTDIRS" in
 		pkg_list=$(echo "${pkgs}" | grep --fixed-strings -v "/libnetwork" || :)
 		libnetwork_pkg_list=$(echo "${pkgs}" | grep --fixed-strings "/libnetwork" || :)
 
-		echo "${libnetwork_pkg_list}" | grep --fixed-strings "libnetwork/drivers/bridge" \
-			&& if ! type docker-proxy; then
-				hack/make.sh binary-proxy install-proxy
-			fi
+		if grep -q --fixed-strings "libnetwork/drivers/bridge" <<< "${libnetwork_pkg_list}"; then
+			go run -mod=readonly ./cmd/engine-build -compiler go -mode static -component proxy -out /usr/local/bin
+		fi
 		;;
 esac
 

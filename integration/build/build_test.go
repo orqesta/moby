@@ -156,7 +156,7 @@ func buildContainerIdsFilter(buildOutput io.Reader) (client.Filters, error) {
 func TestBuildMultiStageCopy(t *testing.T) {
 	ctx := setupTest(t)
 
-	dockerfile, err := os.ReadFile("testdata/Dockerfile." + t.Name())
+	dockerfile, err := os.ReadFile("testdata/" + t.Name() + ".txt")
 	assert.NilError(t, err)
 
 	source := fakecontext.New(t, "", fakecontext.WithDockerfile(string(dockerfile)))
@@ -589,7 +589,7 @@ func TestBuildPreserveOwnership(t *testing.T) {
 
 	ctx := setupTest(t)
 
-	dockerfile, err := os.ReadFile("testdata/Dockerfile." + t.Name())
+	dockerfile, err := os.ReadFile("testdata/" + t.Name() + ".txt")
 	assert.NilError(t, err)
 
 	source := fakecontext.New(t, "", fakecontext.WithDockerfile(string(dockerfile)))

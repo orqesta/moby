@@ -1,0 +1,12 @@
+[Unit]
+Description=Collect firewalld logs on shutdown
+After=firewalld.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+RemainAfterExit=true
+ExecStop=cp /var/log/firewalld /usr/src/moby/bundles/firewalld.log
+
+[Install]
+WantedBy=firewalld.service

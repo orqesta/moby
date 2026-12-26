@@ -19,19 +19,34 @@ on:
   pull_request:
 
 env:
-  DESTDIR: ./build
-  SETUP_BUILDX_VERSION: edge
-  SETUP_BUILDKIT_IMAGE: moby/buildkit:latest
+  SETUP_BUILDX_VERSION: v0.39.1
+  SETUP_BUILDKIT_IMAGE: moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+  GO_VERSION: "1.27.4"
+  GIT_PAGER: "cat"
+  PAGER: "cat"
+  GOWORK: "off"
+  GOFLAGS: -mod=readonly
+  GOTOOLCHAIN: local
+  GOPROXY: https://proxy.golang.org
+  GOSUMDB: sum.golang.org
+  GOPRIVATE: ""
+  GONOPROXY: none
+  GONOSUMDB: none
+  GOINSECURE: ""
 
 jobs:
   validate-dco:
     permissions:
+      contents: read
       pull-requests: read
     uses: ./.github/workflows/.dco.yml
 
   build:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20 # guardrails timeout for the whole job
+    timeout-minutes: ${{ matrix.runner == 'ubuntu-26.04' && matrix.target == 'binary' && 60 || 20 }}
+    env:
+      DESTDIR: ./bundles/ci-binary
     needs:
       - validate-dco
     strategy:
@@ -68,10 +83,20 @@ jobs:
         run: |
           find ${{ env.DESTDIR }} -type f -exec file -e ascii -- {} +
 
+      -
+        name: Publish Linux binary for BuildKit integration
+        if: matrix.runner == 'ubuntu-26.04' && matrix.target == 'binary'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildkit-linux-binary
+          path: ${{ env.DESTDIR }}
+          if-no-files-found: error
+          retention-days: 1
+
   prepare-cross:
     runs-on: ubuntu-26.04
     timeout-minutes: 20 # guardrails timeout for the whole job
-    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    if: ${{ needs.validate-dco.outputs.ci != 'false' && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
     needs:
       - validate-dco
     outputs:
@@ -90,6 +115,8 @@ jobs:
 
   cross:
     runs-on: ubuntu-26.04
+    env:
+      DESTDIR: ./bundles/ci-cross
     timeout-minutes: 20 # guardrails timeout for the whole job
     if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
     needs:
@@ -131,6 +158,8 @@ jobs:
 
   govulncheck:
     runs-on: ubuntu-26.04
+    env:
+      DESTDIR: ./bundles/ci-security
     timeout-minutes: 120 # guardrails timeout for the whole job
     # Always run security checks, even with 'ci/validate-only' label
     permissions:
@@ -161,7 +190,7 @@ jobs:
   build-dind:
     runs-on: ubuntu-26.04
     timeout-minutes: 120 # guardrails timeout for the whole job
-    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    if: ${{ needs.validate-dco.outputs.ci != 'false' && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
     needs:
       - validate-dco
     steps:
@@ -180,39 +209,506 @@ jobs:
           set: |
             *.output=type=cacheonly
 
-  success:
-    name: CI Build Success
+  module-validate:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    needs: validate-dco
+    container:
+      image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+    env:
+      GOWORK: "off"
+      GOFLAGS: -mod=readonly
+      GOTOOLCHAIN: local
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOPRIVATE: ""
+      GONOPROXY: none
+      GONOSUMDB: none
+      GOINSECURE: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Verify committed Go module manifests and build definition
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          ./hack/validate/go-modules
+      - name: Test network diagnostics
+        shell: bash
+        run: go test ./daemon/libnetwork/cmd/ssd
+      - name: Test native DinD entrypoint
+        shell: bash
+        run: go test ./cmd/dind-entrypoint
+
+  ci-tools:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    needs:
+      - validate-dco
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+      -
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: ${{ env.SETUP_BUILDX_VERSION }}
+          driver-opts: image=${{ env.SETUP_BUILDKIT_IMAGE }}
+          buildkitd-flags: --debug
+      -
+        name: Build CI tools for Linux hosts
+        run: docker buildx bake ci-tools-amd64 ci-tools-arm64
+      -
+        name: Publish CI tools (amd64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-tools-amd64
+          path: ./bundles/ci-tools-amd64/*
+          if-no-files-found: error
+          retention-days: 1
+      -
+        name: Publish CI tools (arm64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-tools-arm64
+          path: ./bundles/ci-tools-arm64/*
+          if-no-files-found: error
+          retention-days: 1
+
+  build-dev:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 120 # guardrails timeout for the whole job
+    needs:
+      - validate-dco
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - amd64
+          - arm64
+        mode:
+          - ""
+          - systemd
+          - firewalld
+    steps:
+      -
+        name: Prepare
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          case "$MODE" in
+            systemd) echo "SYSTEMD=true" >> "$GITHUB_ENV" ;;
+            firewalld) printf "SYSTEMD=true\nFIREWALLD=true\n" >> "$GITHUB_ENV" ;;
+          esac
+      -
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: ${{ env.SETUP_BUILDX_VERSION }}
+          driver-opts: image=${{ env.SETUP_BUILDKIT_IMAGE }}
+          buildkitd-flags: --debug
+      -
+        name: Build dev image
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          targets: dev
+          set: |
+            *.cache-from=type=gha,scope=${{ matrix.mode == '' && format('dev-{0}', matrix.arch) || format('dev-{0}-{1}', matrix.mode, matrix.arch) }}
+            *.cache-to=type=gha,scope=${{ matrix.mode == '' && format('dev-{0}', matrix.arch) || format('dev-{0}-{1}', matrix.mode, matrix.arch) }}
+            ${{ matrix.mode == '' && matrix.arch == 'amd64' && '*.output=type=docker,dest=/tmp/dev-image-amd64.tar' || '*.output=type=cacheonly' }}
+      -
+        name: Publish validation image
+        if: matrix.mode == '' && matrix.arch == 'amd64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dev-image-amd64
+          path: /tmp/dev-image-amd64.tar
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      -
+        name: Remove exported image
+        if: always() && matrix.mode == '' && matrix.arch == 'amd64'
+        run: rm -f /tmp/dev-image-amd64.tar
+
+  test:
+    permissions:
+      contents: read
+      id-token: write # needed for CodeCov; https://github.com/codecov/codecov-action/blob/v7.1.1/README.md#using-oidc
+    name: test (${{ matrix.arch }}, ${{ matrix.storage }})
+    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    needs:
+      - ci-tools
+      - build-dev
+      - validate-dco
+    uses: ./.github/workflows/.test.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Only amd64 gets the full matrix
+          - arch: amd64
+            storage: snapshotter
+            runnerSuffix: ""
+            extraModes: '["rootless", "systemd", "rootless-systemd", "iptables+firewalld", "nftables", "nftables+firewalld", "embedded"]'
+          - arch: amd64
+            storage: graphdriver
+            runnerSuffix: ""
+            extraModes: '["rootless", "systemd", "userns"]'
+          - arch: arm64
+            storage: snapshotter
+            runnerSuffix: "-arm"
+            extraModes: '[]'
+    with:
+      arch: ${{ matrix.arch }}
+      storage: ${{ matrix.storage }}
+      runnerSuffix: ${{ matrix.runnerSuffix }}
+      extraModes: ${{ matrix.extraModes }}
+
+  test-unit:
+    permissions:
+      contents: read
+      id-token: write # needed for CodeCov; https://github.com/codecov/codecov-action/blob/v7.1.1/README.md#using-oidc
+    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    needs:
+      - ci-tools
+      - build-dev
+      - validate-dco
+    uses: ./.github/workflows/.test-unit.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runnerSuffix: ""
+          - arch: arm64
+            runnerSuffix: "-arm"
+    with:
+      arch: ${{ matrix.arch }}
+      runnerSuffix: ${{ matrix.runnerSuffix }}
+
+  validate-prepare:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10 # guardrails timeout for the whole job
+    needs:
+      - validate-dco
+    outputs:
+      matrix: ${{ steps.scripts.outputs.matrix }}
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      -
+        name: Create matrix
+        id: scripts
+        run: |
+          # Select all validate scripts, excluding checks that are already run
+          # elsewhere and/or require pull-request metadata (dco, pr-gh-references).
+          scripts=$(cd ./hack/validate && jq -nc '$ARGS.positional - ["all", "default", "dco", "pr-gh-references", "go-modules"] | map(select(test("[.]")|not)) + ["generate-files"]' --args *)
+          echo "matrix=$scripts" >> $GITHUB_OUTPUT
+          echo "$scripts"
+
+  validate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30 # guardrails timeout for the whole job
+    needs:
+      - validate-prepare
+      - build-dev
+    strategy:
+      fail-fast: false
+      matrix:
+        script: ${{ fromJson(needs.validate-prepare.outputs.matrix) }}
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      -
+        name: Set up runner
+        uses: ./.github/actions/setup-runner
+      -
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: ${{ env.SETUP_BUILDX_VERSION }}
+          driver: docker
+          buildkitd-flags: --debug
+      -
+        name: Download validation image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dev-image-amd64
+          path: /tmp
+      -
+        name: Load validation image
+        run: |
+          set -eu
+          trap 'rm -f /tmp/dev-image-amd64.tar' EXIT
+          docker load -i /tmp/dev-image-amd64.tar
+      -
+        name: Validate
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: |
+          make -o build "validate-${SCRIPT}"
+
+  validate-api-swagger:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10 # guardrails timeout for the whole job
+    defaults:
+      run:
+        working-directory: api
+    needs:
+      - validate-dco
+    name: validate (api-swagger)
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      -
+        name: Validate swagger
+        run: |
+          make validate-swagger
+          make validate-swagger-gen
+
+  smoke-prepare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10 # guardrails timeout for the whole job
+    if: ${{ needs.validate-dco.outputs.ci != 'false' && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only')) }}
+    needs:
+      - validate-dco
+    outputs:
+      includes: ${{ steps.gen.outputs.matrix }}
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      -
+        name: Create matrix
+        id: gen
+        uses: docker/bake-action/subaction/matrix@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          target: binary-smoketest
+          fields: platforms
+
+  smoke:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20 # guardrails timeout for the whole job
+    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    needs:
+      - smoke-prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.smoke-prepare.outputs.includes) }}
+    steps:
+      -
+        name: Prepare
+        env:
+          PLATFORM: ${{ matrix.platforms }}
+        run: |
+          echo "PLATFORM_PAIR=${PLATFORM//\//-}" >> $GITHUB_ENV
+      -
+        name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      -
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: ${{ env.SETUP_BUILDX_VERSION }}
+          driver-opts: image=${{ env.SETUP_BUILDKIT_IMAGE }}
+          buildkitd-flags: --debug
+      -
+        name: Test
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          targets: ${{ matrix.target }}
+          set: |
+            *.platform=${{ matrix.platforms }}
+
+  test-linux:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60 # guardrails timeout for the whole job
+    if: ${{ github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci/validate-only') }}
+    needs:
+      - build
+    env:
+      TEST_IMAGE_BUILD: "0"
+      TEST_IMAGE_NAME: "buildkit-tests"
+    strategy:
+      fail-fast: false
+      matrix:
+        worker:
+          - dockerd
+          - dockerd-containerd
+        pkg:
+          - client
+          - cmd/buildctl
+          - solver
+          - frontend
+          - frontend/dockerfile
+        typ:
+          - integration
+    steps:
+      -
+        name: Prepare
+        run: |
+          disabledFeatures="cache_backend_azblob,cache_backend_s3"
+          if [ "${{ matrix.worker }}" = "dockerd" ]; then
+            disabledFeatures="${disabledFeatures},merge_diff"
+          fi
+          echo "BUILDKIT_TEST_DISABLE_FEATURES=${disabledFeatures}" >> $GITHUB_ENV
+      # Expose `ACTIONS_RUNTIME_TOKEN` and `ACTIONS_CACHE_URL`, which is used
+      # in BuildKit's test suite to skip/unskip cache exporters:
+      # https://github.com/moby/buildkit/blob/567a99433ca23402d5e9b9f9124005d2e59b8861/client/client_test.go#L5407-L5411
+      -
+        name: Expose GitHub Runtime
+        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: moby
+      -
+        name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      -
+        name: Verify BuildKit test source lock
+        run: |
+          ./hack/buildkit-ref >> "$GITHUB_ENV"
+        working-directory: moby
+      -
+        name: Checkout BuildKit ${{ env.BUILDKIT_REF }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.BUILDKIT_REPO }}
+          ref: ${{ env.BUILDKIT_REF }}
+          path: buildkit
+      -
+        name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      -
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: ${{ env.SETUP_BUILDX_VERSION }}
+          driver-opts: image=${{ env.SETUP_BUILDKIT_IMAGE }}
+          buildkitd-flags: --debug
+      -
+        name: Download binary artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: buildkit-linux-binary
+          path: ./buildkit/build/moby/
+      -
+        name: Update daemon.json
+        run: |
+          sudo rm -f /etc/docker/daemon.json
+          sudo service docker restart
+          docker version
+          docker info
+      -
+        # This is the external BuildKit integration-test fixture, not a Moby
+        # build dependency. Use the exact locked upstream checkout without edits.
+        name: Build test image
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          GO_VERSION: ${{ env.GO_VERSION }}
+        with:
+          source: ./buildkit
+          targets: integration-tests
+          set: |
+            *.output=type=docker,name=${{ env.TEST_IMAGE_NAME }}
+      -
+        name: Test
+        run: |
+          ./hack/test ${{ matrix.typ }}
+        env:
+          CONTEXT: "."
+          TEST_DOCKERD: "1"
+          TEST_DOCKERD_BINARY: "./build/moby/dockerd"
+          TESTPKGS: "./${{ matrix.pkg }}"
+          TESTFLAGS: "-mod=readonly -v --parallel=1 --timeout=30m --run=//worker=${{ matrix.worker }}$"
+        working-directory: buildkit
+
+  vm:
+    if: ${{ needs.validate-dco.outputs.ci != 'false' }}
+    needs:
+      - ci-tools
+      - validate-dco
+    uses: ./.github/workflows/.vm.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # EL 8 is used for running the tests with cgroup v1.
+          # Do not upgrade this to EL 9 until formally deprecating the cgroup v1 support.
+          - template: almalinux-8
+          # openSUSE Tumbleweed is a rolling release, and provides coverage for
+          # a recent kernel and SELinux in enforcing mode
+          - template: opensuse-tumbleweed
+    with:
+      template: ${{ matrix.template }}
+      # To minimize CI time the whole test suite takes, focus on a subset of
+      # integration packages that currently contain cgroup-v1/v2 specific
+      # coverage (cgroup namespaces, cgroup driver/systemd, and resource
+      # update verification via /sys/fs/cgroup paths) and networking.
+      integration_dir: ./integration/container ./integration/build ./integration/system ./integration/network ./integration/networking
+
+  build-binary:
+    name: build (binary)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
     if: ${{ always() }}
     needs:
       - validate-dco
       - build
       - prepare-cross
       - cross
-      - govulncheck
-      - build-dind
     steps:
-      -
-        name: Check CI result
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+      - name: Check binary build results
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || needs.validate-dco.result != 'success' || (needs.validate-dco.outputs.ci != 'false' && needs.build.result != 'success') || (needs.validate-dco.outputs.ci == 'false' && needs.build.result != 'skipped') }}
         run: exit 1
-      -
-        name: Report success
-        run: echo "All CI jobs completed successfully"
+      - name: Report success
+        if: needs.validate-dco.outputs.ci != 'false'
+        run: echo "Binary builds completed successfully"
+      - name: Report documentation-only scope
+        if: needs.validate-dco.outputs.ci == 'false'
+        run: echo "Binary builds not applicable to documentation-only changes"
 
-  # Compatibility for the previous required check name.
-  # TODO(vvoland): Remove once most PRs have rebased
-  build-binary:
-    name: build (binary)
+  success:
+    name: CI Build Success
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
     if: ${{ always() }}
     needs:
-      - success
+      - build-binary
+      - module-validate
+      - ci-tools
+      - govulncheck
+      - build-dind
+      - build-dev
+      - test
+      - test-unit
+      - validate-prepare
+      - validate
+      - validate-api-swagger
+      - smoke-prepare
+      - smoke
+      - test-linux
+      - vm
     steps:
-      -
-        name: Check CI result
-        if: ${{ needs.success.result != 'success' }}
+      - name: Check CI result
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1
-      -
-        name: Report success
-        run: echo "CI build completed successfully"
+      - name: Report success
+        run: echo "All CI jobs completed successfully"

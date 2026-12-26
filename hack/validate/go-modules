@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+# Discover committed manifests; adding a module must not require a CI edit.
+git ls-files --error-unmatch go.mod go.sum >/dev/null
+forbidden=$(git ls-files -- ':(glob)**/vendor/**' ':(glob)**/go.work' ':(glob)**/go.work.sum')
+if [ -n "$forbidden" ]; then
+	printf 'Unexpected vendor or workspace files:\n%s\n' "$forbidden" >&2
+	exit 1
+fi
+dockerfiles=$(git ls-files | awk 'tolower($0) ~ /(^|\/)dockerfile($|\.)|\.dockerfile$/')
+if [ "$dockerfiles" != Dockerfile ]; then
+	printf 'Expected exactly one root Dockerfile; found:\n%s\n' "$dockerfiles" >&2
+	exit 1
+fi
+
+# Check that each checksum file has a committed module manifest.
+git ls-files -z -- ':(glob)**/go.sum' | while IFS= read -r -d '' sum; do
+	git ls-files --error-unmatch "${sum%go.sum}go.mod" >/dev/null
+done
+
+verify_module() {
+	local dir="$1"
+	git ls-files --error-unmatch "$dir/go.mod" "$dir/go.sum" >/dev/null || return 1
+	# The CLI source is assembled in the Dockerfile; the source-only
+	# acquisition module intentionally contains no local Go packages.
+	if [ "$dir" != tools/dockercli ] && [ "$dir" != tools/dockercli/source ]; then
+		go -C "$dir" mod tidy -diff || return 1
+	fi
+	go -C "$dir" mod download || return 1
+	go -C "$dir" mod verify || return 1
+	git diff --exit-code HEAD -- "$dir/go.mod" "$dir/go.sum" || return 1
+}
+
+# Reuse one module cache and continue checking the other modules on failure.
+git ls-files -z -- ':(glob)**/go.mod' | (
+	failed=0
+	while IFS= read -r -d '' manifest; do
+		dir=$(dirname "$manifest")
+		printf '\nValidating module: %s\n' "$dir"
+		if ! verify_module "$dir"; then
+			printf 'Module validation failed: %s\n' "$dir" >&2
+			failed=1
+		fi
+	done
+	exit "$failed"
+)
+git diff --exit-code HEAD -- ':(glob)**/go.mod' ':(glob)**/go.sum'

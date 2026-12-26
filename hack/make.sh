@@ -1,25 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
-# This script builds various binary artifacts from a checkout of the docker
-# source code.
-#
-# Requirements:
-# - The current directory should be a checkout of the docker source code
-#   (https://github.com/moby/moby). Whatever version is checked out
-#   will be built.
-# - The VERSION file, at the root of the repository, should exist, and
-#   will be used as Docker binary version and package version.
-# - The hash of the git commit will also be included in the Docker binary,
-#   with the suffix -unsupported if the repository isn't clean.
-# - The script is intended to be run inside the docker container specified
-#   in the Dockerfile at the root of the source. In other words:
-#   DO NOT CALL THIS SCRIPT DIRECTLY.
-# - The right way to call this script is to invoke "make" from
-#   your checkout of the Docker repository.
-#   the Makefile will do a "docker build -t docker ." and then
-#   "docker run hack/make.sh" in the resulting image.
-#
+# Run integration suites and development daemon sessions. The engine is
+# compiled separately by cmd/engine-build; this driver owns test bundles.
 
 set -o pipefail
 
@@ -29,14 +12,6 @@ export MAKEDIR="$SCRIPTDIR/make"
 export PKG_CONFIG=${PKG_CONFIG:-pkg-config}
 
 echo
-
-# List of bundles to create when no argument is passed
-DEFAULT_BUNDLES=(
-	binary-daemon
-	dynbinary
-	test-integration
-	test-docker-py
-)
 
 VERSION=${VERSION:-dev}
 case "$VERSION" in
@@ -71,18 +46,11 @@ else
 	exit 1
 fi
 
-if [ "$AUTO_GOPATH" ]; then
-	rm -rf .gopath
-	mkdir -p .gopath/src/"$(dirname "${DOCKER_PKG}")"
-	ln -sf ../../../.. .gopath/src/"${DOCKER_PKG}"
-	export GOPATH="${PWD}/.gopath"
-fi
-
 if [ -z "${EXCLUDE_AUTO_BUILDTAG_JOURNALD:-}" ] && ${PKG_CONFIG} 'libsystemd' 2> /dev/null; then
 	DOCKER_BUILDTAGS+=" journald"
 fi
 
-# Use these flags when compiling the tests and final binary
+# Use these flags when compiling integration test executables
 
 if [ -z "$DOCKER_DEBUG" ]; then
 	LDFLAGS='-w'
@@ -93,7 +61,6 @@ fi
 #
 # see https://github.com/grpc/grpc-go/blob/v1.83.2/trace_notrace.go#L23-L25
 BUILDFLAGS=(${BUILDFLAGS} -tags "grpcnotrace netgo osusergo static_build nri_no_wasm $DOCKER_BUILDTAGS")
-LDFLAGS_STATIC="-extldflags -static"
 
 if [ "$(uname -s)" = 'FreeBSD' ]; then
 	# Tell cgo the compiler is Clang, not GCC
@@ -118,23 +85,25 @@ main() {
 		bundle_dir="${PREFIX}/${bundle_dir}"
 	fi
 
-	if [ -z "${KEEPBUNDLE-}" ]; then
-		echo "Removing ${bundle_dir}/"
-		rm -rf "${bundle_dir}"/*
-		echo
+	if [ $# -eq 0 ]; then
+		echo >&2 'Select a test or run operation. Compile the engine with cmd/engine-build.'
+		exit 2
 	fi
-	mkdir -p "${bundle_dir}"
-
-	if [ $# -lt 1 ]; then
-		bundles=(${DEFAULT_BUNDLES[@]})
-	else
-		bundles=($@)
-	fi
-	for bundle in ${bundles[@]}; do
+	for operation in "$@"; do
+		case "$operation" in
+			test-integration|test-integration-flaky|test-integration-shell|test-docker-py|run) ;;
+			*) echo >&2 "Unknown test or run operation: $operation"; exit 2 ;;
+		esac
+	done
+	mkdir -p "$bundle_dir"
+	for bundle in "$@"; do
 		export DEST="${bundle_dir}/$(basename "$bundle")"
 		# Cygdrive paths don't play well with go build -o.
 		if [[ "$(uname -s)" == CYGWIN* ]]; then
 			export DEST="$(cygpath -mw "$DEST")"
+		fi
+		if [ -z "${KEEPBUNDLE-}" ]; then
+			rm -rf -- "$DEST"
 		fi
 		mkdir -p "$DEST"
 		ABS_DEST="$(cd "$DEST" && pwd -P)"

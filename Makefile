@@ -1,3 +1,5 @@
+SHELL := /bin/bash
+
 DOCKER ?= docker
 BUILDX ?= $(DOCKER) buildx
 
@@ -13,8 +15,8 @@ export VALIDATE_ORIGIN_BRANCH
 export PAGER
 export GIT_PAGER
 
-# env vars passed through directly to Docker's build scripts
-# to allow things like `make KEEPBUNDLE=1 binary` easily
+# Environment variables passed to the native engine build and test commands.
+# KEEPBUNDLE controls preservation of test reports.
 # `project/PACKAGERS.md` have some limited documentation of some of these
 #
 # DOCKER_LDFLAGS can be used to pass additional parameters to -ldflags
@@ -29,11 +31,9 @@ DOCKER_ENVS := \
 	-e DOCKER_BUILD_ARGS \
 	-e DOCKER_BUILDKIT \
 	-e DOCKER_CLI_PATH \
-	-e DOCKERCLI_VERSION \
-	-e DOCKERCLI_REPOSITORY \
-	-e DOCKERCLI_INTEGRATION_VERSION \
-	-e DOCKERCLI_INTEGRATION_REPOSITORY \
 	-e DOCKER_DEBUG \
+	-e EXCLUDE_AUTO_BUILDTAG_JOURNALD \
+	-e SOURCE_DATE_EPOCH \
 	-e DOCKER_EXPERIMENTAL \
 	-e DOCKER_FIREWALL_BACKEND \
 	-e DOCKER_GITCOMMIT \
@@ -80,7 +80,9 @@ DOCKER_ENVS := \
 	-e OTEL_EXPORTER_OTLP_ENDPOINT \
 	-e OTEL_EXPORTER_OTLP_PROTOCOL \
 	-e OTEL_SERVICE_NAME
-# note: we _cannot_ add "-e DOCKER_BUILDTAGS" here because even if it's unset in the shell, that would shadow the "ENV DOCKER_BUILDTAGS" set in our Dockerfile, which is very important for our official builds
+ifneq ($(origin DOCKER_BUILDTAGS),undefined)
+DOCKER_ENVS += -e DOCKER_BUILDTAGS
+endif
 
 # to allow `make BIND_DIR=. shell` or `make BIND_DIR= test`
 # (default to no bind mount if DOCKER_HOST is set)
@@ -141,10 +143,6 @@ endif
 DOCKER_RUN_DOCKER := $(DOCKER_FLAGS) "$(DOCKER_IMAGE)"
 
 DOCKER_BUILD_ARGS += --build-arg=GO_VERSION
-DOCKER_BUILD_ARGS += --build-arg=DOCKERCLI_VERSION
-DOCKER_BUILD_ARGS += --build-arg=DOCKERCLI_REPOSITORY
-DOCKER_BUILD_ARGS += --build-arg=DOCKERCLI_INTEGRATION_VERSION
-DOCKER_BUILD_ARGS += --build-arg=DOCKERCLI_INTEGRATION_REPOSITORY
 ifdef DOCKER_SYSTEMD
 DOCKER_BUILD_ARGS += --build-arg=SYSTEMD=true
 endif
@@ -155,12 +153,15 @@ endif
 BUILD_OPTS := ${DOCKER_BUILD_ARGS}
 BUILD_CMD := $(BUILDX) build
 BAKE_CMD := $(BUILDX) bake
+ENGINE_BUILD := go run -mod=readonly ./cmd/engine-build -compiler go
+TEST_ENGINE_BUILD := $(ENGINE_BUILD) -mode dynamic -out bundles/engine
+DOCKER_MAKE_INSTALL_PREFIX ?= /usr/local
 
 default: binary
 
 .PHONY: all
-all: build ## validate all checks, build linux binaries, run all tests,\ncross build non-linux binaries, and generate archives
-	$(DOCKER_RUN_DOCKER) bash -c 'hack/validate/default && hack/make.sh'
+all: build binary ## build the engine, validate the source, and run integration tests
+	$(DOCKER_RUN_DOCKER) bash -c 'hack/validate/default && $(TEST_ENGINE_BUILD) && hack/make.sh test-integration test-docker-py'
 
 .PHONY: binary
 binary: bundles ## build statically linked linux binaries
@@ -189,12 +190,16 @@ help: ## this help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {gsub("\\\\n",sprintf("\n%22c",""), $$2);printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 .PHONY: install
-install: ## install the linux binaries
-	KEEPBUNDLE=1 hack/make.sh install-binary
+install: bundles ## build and install the complete native Linux binaries
+	@test "$(uname -s)" = Linux
+	rm -rf -- bundles/install
+	$(BAKE_CMD) --set all.args.DOCKER_STATIC=1 --set all.output=type=local,dest=./bundles/install all
+	install -d "$(DOCKER_MAKE_INSTALL_PREFIX)/bin"
+	install -m 0755 $(addprefix bundles/install/,dockerd docker-proxy runc containerd ctr containerd-shim-runc-v2 docker-init rootlesskit dockerd-rootless.sh dockerd-rootless-setuptool.sh) "$(DOCKER_MAKE_INSTALL_PREFIX)/bin/"
 
 .PHONY: run
 run: build ## run the docker daemon in a container
-	$(DOCKER_RUN_DOCKER) sh -c "KEEPBUNDLE=1 hack/make.sh install-binary run"
+	$(DOCKER_RUN_DOCKER) bash -c '$(ENGINE_BUILD) -mode static -out /usr/local/bin && hack/make.sh run'
  
 .PHONY: build
 ifeq ($(BIND_DIR), .)
@@ -215,11 +220,11 @@ dev: build  ## start a dev mode inside the build env
 
 .PHONY: test
 test: build test-unit ## run the unit, integration and docker-py tests
-	$(DOCKER_RUN_DOCKER) hack/make.sh dynbinary test-integration test-docker-py
+	$(DOCKER_RUN_DOCKER) bash -c '$(TEST_ENGINE_BUILD) && hack/make.sh test-integration test-docker-py'
 
 .PHONY: test-docker-py
 test-docker-py: build ## run the docker-py tests
-	$(DOCKER_RUN_DOCKER) hack/make.sh dynbinary test-docker-py
+	$(DOCKER_RUN_DOCKER) bash -c '$(TEST_ENGINE_BUILD) && hack/make.sh test-docker-py'
 
 .PHONY: test-integration-cli
 test-integration-cli: test-integration ## (DEPRECATED) use test-integration
@@ -230,12 +235,12 @@ test-integration:
 	@echo Both integrations suites skipped per environment variables
 else
 test-integration: build ## run the integration tests
-	$(DOCKER_RUN_DOCKER) hack/make.sh dynbinary test-integration
+	$(DOCKER_RUN_DOCKER) bash -c '$(TEST_ENGINE_BUILD) && hack/make.sh test-integration'
 endif
 
 .PHONY: test-integration-flaky
 test-integration-flaky: build ## run the stress test for all new integration tests
-	$(DOCKER_RUN_DOCKER) hack/make.sh dynbinary test-integration-flaky
+	$(DOCKER_RUN_DOCKER) bash -c '$(TEST_ENGINE_BUILD) && hack/make.sh test-integration-flaky'
 
 .PHONY: test-unit
 test-unit: build ## run the unit tests
@@ -247,9 +252,8 @@ validate: build ## validate DCO, Seccomp profile generation, gofmt,\n./pkg/ isol
 
 .PHONY: validate-generate-files
 validate-generate-files:
-	$(BUILD_CMD) --target "validate" \
-		--output "type=cacheonly" \
-		--file "./hack/dockerfiles/generate-files.Dockerfile" .
+	$(BUILD_CMD) --target "validate-generate-files" \
+		--output "type=cacheonly" .
 
 .PHONY: validate-%
 validate-%: build ## validate specific check
@@ -269,16 +273,13 @@ swagger-docs: ## preview the API documentation
 
 .PHONY: generate-files
 generate-files:
-	$(eval $@_TMP_OUT := $(shell mktemp -d -t moby-output.XXXXXXXXXX))
-	@if [ -z "$($@_TMP_OUT)" ]; then \
-		echo "Temp dir is not set"; \
-		exit 1; \
-	fi
-	$(BUILD_CMD) --target "update" \
-		--output "type=local,dest=$($@_TMP_OUT)" \
-		--file "./hack/dockerfiles/generate-files.Dockerfile" .
-	cp -R "$($@_TMP_OUT)"/. .
-	rm -rf "$($@_TMP_OUT)"/*
+	@set -eu; \
+		tmp=$$(mktemp -d /tmp/moby-output.XXXXXXXXXX); \
+		trap 'rm -rf -- "$$tmp"' EXIT; \
+		trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP; \
+		$(BUILD_CMD) --target generate-files \
+			--output "type=local,dest=$tmp" .; \
+		cp -R "$$tmp"/. .
 
 .PHONY: validate-bind-dir
 validate-bind-dir:

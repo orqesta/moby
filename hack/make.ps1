@@ -2,51 +2,12 @@
 .NOTES
     Author:  @jhowardmsft
 
-    Summary: Windows native build script. This is similar to functionality provided
-             by hack\make.sh, but uses native Windows PowerShell semantics. It does
-             not support the full set of options provided by the Linux counterpart.
-             For example:
-
-             - You can't cross-build Linux docker binaries on Windows
-             - Hashes aren't generated on binaries
-             - 'Releasing' isn't supported.
-             - Integration tests. This is because they currently cannot run inside a container,
-               and require significant external setup.
-
-             It does however provided the minimum necessary to support parts of local Windows
-             development and Windows to Windows CI.
-
-             Usage Examples (run from repo root):
-                "hack\make.ps1 -Client" to build docker.exe client 64-bit binary (remote repo)
-                "hack\make.ps1 -TestUnit" to run unit tests
-                "hack\make.ps1 -Daemon -TestUnit" to build the daemon and run unit tests
-                "hack\make.ps1 -All" to run everything this script knows about that can run in a container
-                "hack\make.ps1" to build the daemon binary (same as -Daemon)
-                "hack\make.ps1 -Binary" shortcut to -Client and -Daemon
-
-.PARAMETER Client
-     Builds the client binaries.
-
-.PARAMETER Daemon
-     Builds the daemon binary.
-
-.PARAMETER Binary
-     Builds the client and daemon binaries. A convenient shortcut to `make.ps1 -Client -Daemon`.
+    Summary: Native Windows test and validation driver.
+             Build engine and client artifacts using the root Dockerfile and
+             docker buildx bake windows-test-binaries on a Linux builder.
 
 .PARAMETER Race
-     Use -race in go build and go test.
-
-.PARAMETER Noisy
-     Use -v in go build.
-
-.PARAMETER ForceBuildAll
-     Use -a in go build.
-
-.PARAMETER NoOpt
-     Use -gcflags -N -l in go build to disable optimisation (can aide debugging).
-
-.PARAMETER CommitSuffix
-     Adds a custom string to be appended to the commit ID (spaces are stripped).
+     Use -race for unit tests.
 
 .PARAMETER DCO
      Runs the DCO (Developer Certificate Of Origin) test (must be run outside a container).
@@ -66,10 +27,6 @@
 .PARAMETER TestIntegrationCli
      Runs integration-cli tests.
 
-.PARAMETER All
-     Runs everything this script knows about that can run in a container.
-
-
 TODO
 - Unify the head commit
 - Add golint and other checks (swagger maybe?)
@@ -78,62 +35,18 @@ TODO
 
 
 param(
-    [Parameter(Mandatory=$False)][switch]$Client,
-    [Parameter(Mandatory=$False)][switch]$Daemon,
-    [Parameter(Mandatory=$False)][switch]$Binary,
     [Parameter(Mandatory=$False)][switch]$Race,
-    [Parameter(Mandatory=$False)][switch]$Noisy,
-    [Parameter(Mandatory=$False)][switch]$ForceBuildAll,
-    [Parameter(Mandatory=$False)][switch]$NoOpt,
-    [Parameter(Mandatory=$False)][string]$CommitSuffix="",
     [Parameter(Mandatory=$False)][switch]$DCO,
     [Parameter(Mandatory=$False)][switch]$PkgImports,
     [Parameter(Mandatory=$False)][switch]$GoFormat,
     [Parameter(Mandatory=$False)][switch]$TestUnit,
     [Parameter(Mandatory=$False)][switch]$TestIntegration,
-    [Parameter(Mandatory=$False)][switch]$TestIntegrationCli,
-    [Parameter(Mandatory=$False)][switch]$All
+    [Parameter(Mandatory=$False)][switch]$TestIntegrationCli
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$pushed=$False  # To restore the directory if we have temporarily pushed to one.
 Set-Variable GOTESTSUM_LOCATION -option Constant -value "$env:GOPATH/bin/"
-
-# Utility function to get the commit ID of the repository
-Function Get-GitCommit() {
-    if (-not (Test-Path ".\.git")) {
-        # If we don't have a .git directory, but we do have the environment
-        # variable DOCKER_GITCOMMIT set, that can override it.
-        if ($env:DOCKER_GITCOMMIT.Length -eq 0) {
-            Throw ".git directory missing and DOCKER_GITCOMMIT environment variable not specified."
-        }
-        Write-Host "INFO: Git commit ($env:DOCKER_GITCOMMIT) assumed from DOCKER_GITCOMMIT environment variable"
-        return $env:DOCKER_GITCOMMIT
-    }
-    $gitCommit=$(git rev-parse --short HEAD)
-    if ($(git status --porcelain --untracked-files=no).Length -ne 0) {
-        $gitCommit="$gitCommit-unsupported"
-        Write-Host ""
-        Write-Warning "This version is unsupported because there are uncommitted file(s)."
-        Write-Warning "Either commit these changes, or add them to .gitignore."
-        git status --porcelain --untracked-files=no | Write-Warning
-        Write-Host ""
-    }
-    return $gitCommit
-}
-
-# Utility function to determine if we are running in a container or not.
-# In Windows, we get this through an environment variable set in `Dockerfile.Windows`
-Function Check-InContainer() {
-    if ($env:FROM_DOCKERFILE.Length -eq 0) {
-        Write-Host ""
-        Write-Warning "Not running in a container. The result might be an incorrect build."
-        Write-Host ""
-        return $False
-    }
-    return $True
-}
 
 # Utility function to warn if the version of go is correct. Used for local builds
 # outside of a container where it may be out of date with master.
@@ -170,36 +83,6 @@ Function Get-UpstreamCommit() {
 
     return $upstream
 }
-
-# Build a binary (client or daemon)
-Function Execute-Build($type, $additionalBuildTags, $directory, $ldflags) {
-    # Generate the build flags
-    $buildTags = ""
-    $ldflags = "-linkmode=internal " + $ldflags
-    if ($Noisy)                     { $verboseParm=" -v" }
-    if ($Race)                      { Write-Warning "Using race detector"; $raceParm=" -race"}
-    if ($ForceBuildAll)             { $allParm=" -a" }
-    if ($NoOpt)                     { $optParm=" -gcflags "+""""+"-N -l"+"""" }
-    if ($additionalBuildTags -ne "") { $buildTags += $(" " + $additionalBuildTags) }
-
-    # Do the go build in the appropriate directory
-    # Note -linkmode=internal is required to be able to debug on Windows.
-    # https://github.com/golang/go/issues/14319#issuecomment-189576638
-    Write-Host "INFO: Building $type..."
-    Push-Location $root\cmd\$directory; $global:pushed=$True
-    $buildCommand = "go build" + `
-                    $raceParm + `
-                    $verboseParm + `
-                    $allParm + `
-                    $optParm + `
-                    " -tags """ + $buildTags + """" + `
-                    " -ldflags """ + $ldflags + """" + `
-                    " -o $root\bundles\"+$directory+".exe"
-    Invoke-Expression $buildCommand
-    if ($LASTEXITCODE -ne 0) { Throw "Failed to compile $type" }
-    Pop-Location; $global:pushed=$False
-}
-
 
 # Validates the DCO marker is present on each commit
 Function Validate-DCO($headCommit, $upstreamCommit) {
@@ -444,16 +327,9 @@ Try {
     Set-Variable bundlesDir -option ReadOnly
     New-Item -Force $bundlesDir -ItemType Directory | Out-Null
 
-    # Handle the "-All" shortcut to turn on all things we can handle.
-    # Note we expressly only include the items which can run in a container - the validations tests cannot
-    # as they require the .git directory which is excluded from the image by .dockerignore
-    if ($All) { $Client=$True; $Daemon=$True; $TestUnit=$True; }
-
-    # Handle the "-Binary" shortcut to build both client and daemon.
-    if ($Binary) { $Client = $True; $Daemon = $True }
-
-    # Default to building the daemon if not asked for anything explicitly.
-    if (-not($Client) -and -not($Daemon) -and -not($DCO) -and -not($PkgImports) -and -not($GoFormat) -and -not($TestUnit) -and -not($TestIntegration) -and -not($TestIntegrationCli)) { $Daemon=$True }
+    if (-not ($DCO -or $PkgImports -or $GoFormat -or $TestUnit -or $TestIntegration -or $TestIntegrationCli)) {
+        Throw "Select a test or validation operation. Build binaries with docker buildx bake windows-test-binaries."
+    }
 
     # Verify git is installed
     if ($(Get-Command git -ErrorAction SilentlyContinue) -eq $nil) { Throw "Git does not appear to be installed" }
@@ -461,38 +337,9 @@ Try {
     # Verify go is installed
     if ($(Get-Command go -ErrorAction SilentlyContinue) -eq $nil) { Throw "GoLang does not appear to be installed" }
 
-    # Get the git commit. This will also verify if we are in a repo or not. Then add a custom string if supplied.
-    $gitCommit=Get-GitCommit
-    if ($CommitSuffix -ne "") { $gitCommit += "-"+$CommitSuffix -Replace ' ', '' }
-
-    # Get the version of docker (eg 17.04.0-dev)
-    $dockerVersion="0.0.0-dev"
-    # Overwrite dockerVersion if VERSION Environment variable is available
-    if (Test-Path Env:\VERSION) { $dockerVersion=$env:VERSION }
-
-    # Give a warning if we are not running in a container and are building binaries or running unit tests.
-    # Not relevant for validation tests as these are fine to run outside of a container.
-    if ($Client -or $Daemon -or $TestUnit) { $inContainer=Check-InContainer }
-
-    # If we are not in a container, validate the version of GO that is installed.
-    if (-not $inContainer) { Verify-GoVersion }
-
-    # Verify GOPATH is set
-    if ($env:GOPATH.Length -eq 0) { Throw "Missing GOPATH environment variable. See https://pkg.go.dev/cmd/go#hdr-GOPATH_environment_variable" }
-
-    # Run autogen if building daemon.
-    if ($Daemon) {
-        Write-Host "INFO: Invoking autogen..."
-        Try { .\hack\make\.go-autogen.ps1 -CommitString $gitCommit -DockerVersion $dockerVersion -Platform "$env:PLATFORM" -Product "$env:PRODUCT" -PackagerName "$env:PACKAGER_NAME" }
-        Catch [Exception] { Throw $_ }
-    }
-
-    $ldflags = "-X 'github.com/moby/moby/v2/dockerversion.Version="+$dockerVersion+"'"
-    $ldflags += " -X 'github.com/moby/moby/v2/dockerversion.GitCommit="+$gitCommit+"'"
-    $ldflags += " -X 'github.com/moby/moby/v2/dockerversion.BuildTime="+$env:BUILDTIME+"'"
-    $ldflags += " -X 'github.com/moby/moby/v2/dockerversion.PlatformName="+$env:PLATFORM+"'"
-    $ldflags += " -X 'github.com/moby/moby/v2/dockerversion.ProductName="+$env:PRODUCT+"'"
-    $ldflags += " -X 'github.com/moby/moby/v2/dockerversion.DefaultProductLicense="+$env:DEFAULT_PRODUCT_LICENSE+"'"
+    Verify-GoVersion
+    if ($env:GOPATH.Length -eq 0) { Throw "Missing GOPATH environment variable." }
+    $raceParm = if ($Race) { " -race" } else { "" }
 
     # DCO, Package import and Go formatting tests.
     if ($DCO -or $PkgImports -or $GoFormat) {
@@ -510,47 +357,6 @@ Try {
         if ($PkgImports) { Validate-PkgImports $headCommit $upstreamCommit }
     }
 
-    # Build the binaries
-    if ($Client -or $Daemon) {
-
-        # Perform the actual build
-        if ($Daemon) { Execute-Build "daemon" "daemon" "dockerd" $ldflags }
-        if ($Client) {
-            # Get the Docker channel and version from the environment, or use the defaults.
-            if (-not ($channel = $env:DOCKERCLI_CHANNEL)) { $channel = "stable" }
-            if (-not ($version = $env:DOCKERCLI_VERSION)) { $version = "25.0.5" }
-
-            # Download the zip file and extract the client executable.
-            Write-Host "INFO: Downloading docker/cli version $version from $channel..."
-            $url = "https://download.docker.com/win/static/$channel/x86_64/docker-$version.zip"
-            Invoke-WebRequest $url -OutFile "docker.zip"
-            Try {
-                Add-Type -AssemblyName System.IO.Compression.FileSystem
-                $zip = [System.IO.Compression.ZipFile]::OpenRead("$PWD\docker.zip")
-                Try {
-                    if (-not ($entry = $zip.Entries | Where-Object { $_.Name -eq "docker.exe" })) {
-                        Throw "Cannot find docker.exe in $url"
-                    }
-                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$PWD\bundles\docker.exe", $true)
-                }
-                Finally {
-                    $zip.Dispose()
-                }
-            }
-            Finally {
-                Remove-Item -Force "docker.zip"
-            }
-
-            if (-not ($buildx = $env:BUILDX_VERSION)) {
-                # renovate: datasource=docker depName=docker/buildx-bin versioning=docker
-                $buildx = "0.39.0"
-            }
-            Write-Host "INFO: Downloading docker/buildx version $buildx..."
-            $url = "https://github.com/docker/buildx/releases/download/v${buildx}/buildx-v${buildx}.windows-amd64.exe"
-            Invoke-WebRequest $url -OutFile "$PWD\bundles\docker-buildx.exe"
-        }
-    }
-
     # Run unit tests
     if ($TestUnit) { Run-UnitTests }
 
@@ -560,17 +366,6 @@ Try {
     # Run integration-cli tests
     if ($TestIntegrationCli) { Run-IntegrationCliTests }
 
-    # Gratuitous ASCII art.
-    if ($Daemon -or $Client) {
-        Write-Host
-        Write-Host -ForegroundColor Green " ________   ____  __."
-        Write-Host -ForegroundColor Green " \_____  \ `|    `|/ _`|"
-        Write-Host -ForegroundColor Green " /   `|   \`|      `<"
-        Write-Host -ForegroundColor Green " /    `|    \    `|  \"
-        Write-Host -ForegroundColor Green " \_______  /____`|__ \"
-        Write-Host -ForegroundColor Green "         \/        \/"
-        Write-Host
-    }
 }
 Catch [Exception] {
     Write-Host -ForegroundColor Red ("`nERROR: make.ps1 failed:`n$_")
@@ -590,6 +385,5 @@ Catch [Exception] {
 }
 Finally {
     Pop-Location # As we pushed to the root of the repo as the very first thing
-    if ($global:pushed) { Pop-Location }
     Write-Host -ForegroundColor Cyan "INFO: make.ps1 ended at $(Get-Date)"
 }

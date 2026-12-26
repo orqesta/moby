@@ -1,0 +1,29 @@
+name: Download CI tools
+description: Use the verified reporting and test discovery binaries built by this workflow
+inputs:
+  architecture:
+    description: Linux runner architecture (amd64 or arm64)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify runner architecture
+      shell: bash
+      env:
+        CI_TOOLS_ARCH: ${{ inputs.architecture }}
+      run: |
+        case "$(uname -s):$(uname -m):$CI_TOOLS_ARCH" in
+          Linux:x86_64:amd64|Linux:aarch64:arm64) ;;
+          *) echo "Unexpected CI tools architecture: $CI_TOOLS_ARCH" >&2; exit 1 ;;
+        esac
+    - name: Download compiled CI tools
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ci-tools-${{ inputs.architecture }}
+        path: ${{ runner.temp }}/ci-tools
+    - name: Make CI tools executable
+      shell: bash
+      run: |
+        set -euo pipefail
+        chmod 0755 "$RUNNER_TEMP/ci-tools/teststat" "$RUNNER_TEMP/ci-tools/gotestlist"
+        echo "$RUNNER_TEMP/ci-tools" >> "$GITHUB_PATH"
