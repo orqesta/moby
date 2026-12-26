@@ -9,7 +9,7 @@ and cross-compile the binaries.
 
 ```shell
 # build binaries for the current host platform
-# output to ./bundles/binary-daemon by default
+# output to ./bundles/binary by default
 docker buildx bake
 # or
 docker buildx bake binary
@@ -19,7 +19,7 @@ docker buildx bake binary
 DESTDIR=./bin docker buildx bake
 
 # build dynamically linked binaries
-# output to ./bundles/dynbinary-daemon by default
+# output to ./bundles/dynbinary by default
 DOCKER_STATIC=0 docker buildx bake
 # or
 docker buildx bake dynbinary

@@ -78,13 +78,12 @@ hour. To run the test suite, do the following:
     This command does several things, it creates a container temporarily for
     testing. Inside that container, the `make`:
 
-    * creates a new binary
-    * cross-compiles all the binaries for the various operating systems
-    * runs all the tests in the system
+    * compiles the engine for the native test environment
+    * runs the unit and integration test suites
 
     It can take approximately one hour to run all the tests. The time depends
-    on your host performance. The default timeout is 60 minutes, which is
-    defined in `hack/make.sh` (`${TIMEOUT:=60m}`). You can modify the timeout
+    on your host performance. The integration timeout defaults to 10 minutes per suite
+    in `hack/make/.integration-test-helpers`. You can modify the timeout
     value on the basis of your host performance. When they complete
     successfully, you see the output concludes with something like this:
 
@@ -96,9 +95,8 @@ hour. To run the test suite, do the following:
 
 If you are working inside a development container, you use the
 `hack/test/unit` script to run unit-tests, and `hack/make.sh` script to run
-integration and other tests. The `hack/make.sh` script doesn't
-have a single target that runs all the tests. Instead, you provide a single
-command line with multiple targets that does the same thing.
+integration and other tests. Compile the engine with `cmd/engine-build` before
+starting local integration tests; the test driver does not build the engine.
 
 Try this now.
 
@@ -119,10 +117,11 @@ Try this now.
     # hack/test/unit
     ```
 
-4.  Run the tests using the `hack/make.sh` script.
+4.  Compile the engine and run the integration suites.
 
     ```bash
-    # hack/make.sh dynbinary binary test-integration test-docker-py
+    # go run -mod=readonly ./cmd/engine-build -compiler go -mode dynamic -out bundles/engine
+    # hack/make.sh test-integration test-docker-py
     ```
 
     The tests run just as they did within your local host.
@@ -131,11 +130,12 @@ Try this now.
     just the integration tests:
 
     ```bash
-    # hack/make.sh dynbinary binary test-integration
+    # go run -mod=readonly ./cmd/engine-build -compiler go -mode dynamic -out bundles/engine
+    # hack/make.sh test-integration
     ```
 
-    Most test targets require that you build these precursor targets first:
-    `dynbinary binary`
+    Local integration tests use `bundles/engine/dockerd` and
+    `bundles/engine/docker-proxy`. The development image already provides the other runtime tools.
 
 
 ## Run unit tests
@@ -179,7 +179,8 @@ $ TESTFLAGS='-test.run TestDockerCLIBuildSuite' make test-integration
 To run the same test inside your Docker development container, you do this:
 
 ```bash
-# TESTFLAGS='-test.run TestDockerCLIBuildSuite' hack/make.sh binary test-integration
+# go run -mod=readonly ./cmd/engine-build -compiler go -mode dynamic -out bundles/engine
+# TESTFLAGS='-test.run TestDockerCLIBuildSuite' hack/make.sh test-integration
 ```
 
 ### Run integration tests directly in a Linux VM
@@ -233,7 +234,7 @@ sudo env \
   TEST_INTEGRATION_USE_GRAPHDRIVER=1 \
   DOCKER_GRAPHDRIVER=overlay2 \
   TIMEOUT=15m \
-  hack/make.sh dynbinary test-integration
+  bash -ec 'go run -mod=readonly ./cmd/engine-build -compiler go -mode dynamic -out bundles/engine && hack/make.sh test-integration'
 ```
 
 Use a dedicated test VM with no other Docker daemon running: tests start
@@ -275,17 +276,17 @@ run a Bash terminal on Windows.
     $ export DOCKER_TEST_HOST=tcp://213.124.23.200:2376
     ```
 
-5.  Make the binary and run the tests:
+5.  Run tests against the configured remote daemon (no local daemon build is needed):
 
     ```bash
-    $ hack/make.sh binary test-integration
+    $ hack/make.sh test-integration
     ```
     Some tests are skipped on Windows for various reasons. You can see which
     tests were skipped by re-running the make and passing in the
    `TESTFLAGS='-test.v'` value. For example
 
     ```bash
-    $ TESTFLAGS='-test.v' hack/make.sh binary test-integration
+    $ TESTFLAGS='-test.v' hack/make.sh test-integration
     ```
 
     Should you wish to run a single test such as one with the name
@@ -293,7 +294,7 @@ run a Bash terminal on Windows.
     example
 
     ```bash
-    $ TESTFLAGS='-test.run /TestExample' hack/make.sh binary test-integration
+    $ TESTFLAGS='-test.run /TestExample' hack/make.sh test-integration
     ```
 
 You can now choose to make changes to the Moby source or the tests. If you

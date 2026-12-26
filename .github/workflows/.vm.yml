@@ -173,7 +173,7 @@ jobs:
             DOCKER_GRAPHDRIVER=${DOCKER_GRAPHDRIVER} \
             DOCKER_IGNORE_BR_NETFILTER_ERROR=${DOCKER_IGNORE_BR_NETFILTER_ERROR} \
             TIMEOUT=15m \
-            hack/make.sh dynbinary test-integration
+            bash -ec 'go run -mod=readonly ./cmd/engine-build -compiler go -mode dynamic -out bundles/engine && hack/make.sh test-integration'
         env:
           INPUTS_INTEGRATION_DIR: ${{ inputs.integration_dir }}
       -

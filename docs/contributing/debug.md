@@ -30,15 +30,11 @@ outside the developer's machine and is not recommended.
    $ make DOCKER_DEBUG=1 DELVE_PORT=127.0.0.1:2345:2345 shell
    ```
 2. Inside the development container:
-   1. Build the Docker daemon:
+   1. Build and install the Docker daemon and proxy in the development image:
       ```bash
-      $ ./hack/make.sh binary
+      $ go run -mod=readonly ./cmd/engine-build -compiler go -mode static -out /usr/local/bin
       ```
-   2. Install the newly-built daemon:
-      ```bash
-      $ make install
-      ```
-   3. Run the daemon through the `make.sh` script:
+   2. Run the daemon through the test and development driver:
       ```bash
       $ ./hack/make.sh run
       ```
@@ -57,9 +53,10 @@ outside the developer's machine and is not recommended.
 2. Inside the development container, run the integration test you want through the `make.sh` script:
 
    ```bash
+   $ go run -mod=readonly ./cmd/engine-build -compiler go -mode dynamic -out bundles/engine
    $ TEST_INTEGRATION_DIR=./integration/networking \
        TESTFLAGS='-test.run TestBridgeICC' \
-       ./hack/make.sh dynbinary test-integration
+       ./hack/make.sh test-integration
    ```
 
    The execution will pause and wait for the IDE or Delve CLI to attach

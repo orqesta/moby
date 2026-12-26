@@ -89,7 +89,7 @@ from the upstream Golang perspective.
 
 ## Building Docker
 
-Please use our build script ("./hack/make.sh") for compilation.
+Build release artifacts with `docker buildx bake binary` (or `dynbinary` for dynamic linking). For native distribution builds, use the same compilation policy with `go run -mod=readonly ./cmd/engine-build -compiler go -mode dynamic -out bundles/engine`. Linux builds require libsystemd for journald unless `EXCLUDE_AUTO_BUILDTAG_JOURNALD` is explicitly set. The test driver does not compile release binaries.
 
 ### `DOCKER_BUILDTAGS`
 

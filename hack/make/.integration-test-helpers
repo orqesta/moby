@@ -3,7 +3,8 @@
 # For integration-cli test, we use [gocheck](https://labix.org/gocheck), if you want
 # to run certain tests on your local host, you should run with command:
 #
-#     TESTFLAGS='-test.run TestDockerCLIBuildSuite' ./hack/make.sh binary test-integration
+#     Compile with cmd/engine-build, then run:
+#     TESTFLAGS='-test.run TestDockerCLIBuildSuite' ./hack/make.sh test-integration
 #
 
 if [ -z "${MAKEDIR}" ]; then

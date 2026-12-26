@@ -635,9 +635,6 @@ ARG PLATFORM
 ARG PRODUCT
 ARG DEFAULT_PRODUCT_LICENSE
 ARG PACKAGER_NAME
-# PREFIX overrides DEST dir in make.sh script otherwise it fails because of
-# read only mount in current work dir
-ENV PREFIX=/tmp
 RUN <<EOT
   set -ex
   # in bullseye arm64 target does not link with lld so configure it to use ld instead
@@ -653,26 +650,22 @@ RUN --mount=type=bind,target=.,rw \
   go mod download
   go mod verify
 
-  target=dynbinary
-  verify_flags=
+  case "$DOCKER_STATIC" in
+      1) mode=static; verify_flags=--static ;;
+      0) mode=dynamic; verify_flags= ;;
+      *) echo "Invalid DOCKER_STATIC: $DOCKER_STATIC" >&2; exit 1 ;;
+  esac
   exe_suffix=
-  if [ "$DOCKER_STATIC" = "1" ]; then
-      target=binary
-      verify_flags=--static
-  fi
   if [ "$(xx-info os)" = "windows" ]; then
       exe_suffix=.exe
   fi
 
   set -x
-  xx-go --wrap
-  PKG_CONFIG=$(xx-go env PKG_CONFIG) ./hack/make.sh "$target"
-  xx-verify $verify_flags "/tmp/bundles/${target}-daemon/dockerd${exe_suffix}"
+  go run -mod=readonly ./cmd/engine-build -compiler xx-go -mode "$mode" -out /build
+  xx-verify $verify_flags "/build/dockerd${exe_suffix}"
   if [ "$(xx-info os)" = "linux" ]; then
-      xx-verify $verify_flags "/tmp/bundles/${target}-daemon/docker-proxy"
+      xx-verify $verify_flags /build/docker-proxy
   fi
-  mkdir /build
-  mv /tmp/bundles/${target}-daemon/* /build/
 EOT
 
 # usage:
@@ -731,7 +724,7 @@ COPY --from=buildctl /build/buildctl /buildctl.exe
 
 # Tools and fixtures for running integration tests directly on a Linux host.
 # Build this for the host architecture; the Go toolchain and gotestsum run there.
-# The daemon and tests are compiled on the host by hack/make.sh.
+# The daemon is compiled on the guest by cmd/engine-build; test scripts run the suites.
 FROM scratch AS test-integration-deps
 COPY --link --from=base          /usr/local/go/ /usr/local/go/
 COPY --link --from=native-init          /build/ /usr/local/bin/

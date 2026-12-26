@@ -148,24 +148,17 @@ can take over 15 minutes to complete.
 
    ![List example](images/list_example.png)
 
-6. Make a `dockerd` binary.
+6. Compile the daemon and proxy in the development image.
 
-   ```none
-   # hack/make.sh binary
-   Removing bundles/
-
-   ---> Making bundle: binary (in bundles/binary)
-   Building bundles/binary-daemon/dockerd (linux/amd64)...
-   Created binary: bundles/binary-daemon/dockerd
-   Building bundles/binary-daemon/docker-proxy (linux/amd64)...
-   Created binary:bundles/binary-daemon/docker-proxy
+   ```bash
+   # go run -mod=readonly ./cmd/engine-build -compiler go -mode static -out bundles/engine
    ```
 
-7. Run `make install`, which copies the binary to the container's
-   `/usr/local/bin/` directory.
+7. Install the newly compiled binaries in the development image. Other runtime
+   tools are already provisioned during its build.
 
-   ```none
-   # make install
+   ```bash
+   # install -m 0755 bundles/engine/dockerd bundles/engine/docker-proxy /usr/local/bin/
    ```
 
 8. Start the Engine daemon running in the background.
@@ -188,7 +181,7 @@ can take over 15 minutes to complete.
    > `install`, and `run` steps above. Once the command below completes, hit `ctrl-z` to suspend the process, then run `bg 1` and hit `enter` to resume the daemon process in the background and get back to your shell prompt.
 
    ```none
-   hack/make.sh binary install-binary run
+   go run -mod=readonly ./cmd/engine-build -compiler go -mode static -out /usr/local/bin && hack/make.sh run
    ```
 
 9. Inside your container, check your Docker versions:
@@ -330,14 +323,14 @@ example, you'll edit the help for the `attach` subcommand.
 
 6. Go to your running docker development container shell.
 
-7. Rebuild the binary by using the command `hack/make.sh binary` in the docker development container shell.
+7. Rebuild the engine in the development container with `go run -mod=readonly ./cmd/engine-build -compiler go -mode static -out bundles/engine`.
 
 8. Stop Docker if it is running.
 
 9. Copy the binaries to **/usr/local/bin** by entering the following commands in the docker development container shell.
 
    ```
-   hack/make.sh binary install-binary
+   install -m 0755 bundles/engine/dockerd bundles/engine/docker-proxy /usr/local/bin/
    ```
 
 10. To view your change, run the `dockerd --help` command in the docker development container shell.
