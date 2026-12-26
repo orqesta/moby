@@ -87,9 +87,9 @@ RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt 
 # registry
 FROM base AS registry
 WORKDIR /usr/src/moby-tool
-COPY tools/registry/go.mod tools/registry/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=bind,source=tools/registry,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=registry-build-$TARGETPLATFORM <<EOT
   set -ex
   go mod download
@@ -129,9 +129,9 @@ RUN /download-frozen-image-v2.sh /build \
 # delve
 FROM base AS delve-supported
 WORKDIR /usr/src/moby-tool
-COPY tools/delve/go.mod tools/delve/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/root/.cache/go-build \
+RUN --mount=type=bind,source=tools/delve,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   go mod download
@@ -142,8 +142,8 @@ EOT
 
 FROM base AS gowinres
 WORKDIR /usr/src/moby-tool
-COPY tools/winres/go.mod tools/winres/go.sum ./
-RUN --mount=type=cache,target=/root/.cache/go-build \
+RUN --mount=type=bind,source=tools/winres,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   go mod download
@@ -154,10 +154,10 @@ EOT
 # containerd and its Linux shim are Go commands with their own locked module.
 FROM native-compiler AS containerd-build
 WORKDIR /usr/src/moby-tool
-COPY tools/containerd/go.mod tools/containerd/go.sum ./
 ARG TARGETPLATFORM
 ARG DOCKER_STATIC
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=bind,source=tools/containerd,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=containerd-build-$TARGETPLATFORM <<EOT
   set -ex
   go mod download
@@ -190,9 +190,9 @@ EOT
 # Build the Windows shim using its own committed native tool module.
 FROM base AS runhcs-build
 WORKDIR /usr/src/moby-tool
-COPY tools/runhcs/go.mod tools/runhcs/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=bind,source=tools/runhcs,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=runhcs-build-$TARGETPLATFORM <<EOT
   set -ex
   go mod download
@@ -208,8 +208,8 @@ FROM containerd-${TARGETOS} AS containerd
 
 FROM base AS golangci_lint
 WORKDIR /usr/src/moby-tool
-COPY tools/lint/go.mod tools/lint/go.sum ./
-RUN --mount=type=cache,target=/root/.cache/go-build \
+RUN --mount=type=bind,source=tools/lint,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   go mod download
@@ -218,9 +218,9 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 EOT
 FROM base AS gotestsum
 WORKDIR /usr/src/moby-tool
-COPY tools/gotestsum/go.mod tools/gotestsum/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/root/.cache/go-build,id=gotestsum-build-$TARGETPLATFORM \
+RUN --mount=type=bind,source=tools/gotestsum,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build,id=gotestsum-build-$TARGETPLATFORM \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   go mod download
@@ -231,9 +231,9 @@ EOT
 # CI reporting and test discovery use the same verified module builds.
 FROM base AS teststat
 WORKDIR /usr/src/moby-tool
-COPY tools/teststat/go.mod tools/teststat/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/root/.cache/go-build,id=teststat-build-$TARGETPLATFORM \
+RUN --mount=type=bind,source=tools/teststat,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build,id=teststat-build-$TARGETPLATFORM \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   go mod download
@@ -244,9 +244,9 @@ EOT
 
 FROM base AS gotestlist
 WORKDIR /usr/src/moby-tool
-COPY tools/gotestlist/go.mod tools/gotestlist/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/root/.cache/go-build,id=gotestlist-build-$TARGETPLATFORM \
+RUN --mount=type=bind,source=tools/gotestlist,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build,id=gotestlist-build-$TARGETPLATFORM \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   go mod download
@@ -261,8 +261,8 @@ COPY --from=gotestlist /build/gotestlist /gotestlist
 
 FROM base AS shfmt
 WORKDIR /usr/src/moby-tool
-COPY tools/shfmt/go.mod tools/shfmt/go.sum ./
-RUN --mount=type=cache,target=/root/.cache/go-build \
+RUN --mount=type=bind,source=tools/shfmt,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   go mod download
@@ -271,8 +271,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 EOT
 FROM base AS gopls
 WORKDIR /usr/src/moby-tool
-COPY tools/gopls/go.mod tools/gopls/go.sum ./
-RUN --mount=type=cache,target=/root/.cache/go-build \
+RUN --mount=type=bind,source=tools/gopls,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   go mod download
@@ -285,9 +285,9 @@ EOT
 # identical to the release's nonstandard vendor.mod and vendor.sum files.
 FROM base AS dockercli-source
 WORKDIR /usr/src/moby-tool
-COPY tools/dockercli/source/go.mod tools/dockercli/source/go.sum ./
-COPY tools/dockercli/go.mod tools/dockercli/go.sum /usr/src/dockercli-manifests/
-RUN --mount=type=cache,target=/go/pkg/mod <<EOT
+RUN --mount=type=bind,source=tools/dockercli/source,target=/usr/src/moby-tool,ro \
+    --mount=type=bind,source=tools/dockercli,target=/usr/src/dockercli-manifests,ro \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
   test "$(go list -m -f '{{.Version}}' github.com/docker/cli)" = v29.9.3+incompatible
   go mod download
@@ -301,7 +301,6 @@ RUN --mount=type=cache,target=/go/pkg/mod <<EOT
   cmp vendor.mod /usr/src/dockercli-manifests/go.mod
   cmp vendor.sum /usr/src/dockercli-manifests/go.sum
   rm vendor.mod vendor.sum
-  cp /usr/src/dockercli-manifests/go.mod /usr/src/dockercli-manifests/go.sum ./
 EOT
 
 FROM base AS dockercli
@@ -309,10 +308,11 @@ WORKDIR /usr/src/dockercli
 COPY --from=dockercli-source /usr/src/dockercli/ ./
 ARG TARGETPLATFORM
 ARG BUILDPLATFORM
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=bind,source=tools/dockercli/go.mod,target=/usr/src/dockercli/go.mod,ro \
+    --mount=type=bind,source=tools/dockercli/go.sum,target=/usr/src/dockercli/go.sum,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=dockercli-build-$TARGETPLATFORM <<EOT
   set -ex
-  sha256sum go.mod go.sum > /tmp/cli-manifests.sha256
   go mod download
   go mod verify
   ldflags='-s -w -X github.com/docker/cli/cli/version.Version=29.9.3 -X github.com/docker/cli/cli/version.GitCommit=5457199aa57c45e990c59c89cab5f02b817238d7'
@@ -326,15 +326,13 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       /tmp/docker-host completion bash > /completion.bash
       rm /tmp/docker-host
   fi
-  sha256sum -c /tmp/cli-manifests.sha256
-  rm /tmp/cli-manifests.sha256
 EOT
 
 FROM base AS dockercli-integration
 WORKDIR /usr/src/moby-tool
-COPY tools/dockercli-integration/go.mod tools/dockercli-integration/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=bind,source=tools/dockercli-integration,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=dockercli-integration-build-$TARGETPLATFORM <<EOT
   set -ex
   go mod download
@@ -346,10 +344,10 @@ EOT
 # runc uses the verified command module, with the upstream Linux build tags.
 FROM native-seccomp AS runc-build
 WORKDIR /usr/src/moby-tool
-COPY tools/runc/go.mod tools/runc/go.sum ./
 ARG TARGETPLATFORM
 ARG DOCKER_STATIC
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=bind,source=tools/runc,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=runc-build-$TARGETPLATFORM <<EOT
   set -ex
   go mod download
@@ -411,10 +409,10 @@ EOT
 # rootlesskit
 FROM native-libc AS rootlesskit-build
 WORKDIR /usr/src/moby-tool
-COPY tools/rootlesskit/go.mod tools/rootlesskit/go.sum ./
 ARG TARGETPLATFORM
 ARG DOCKER_STATIC
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=bind,source=tools/rootlesskit,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=rootlesskit-build-$TARGETPLATFORM <<EOT
   set -e
 
@@ -451,9 +449,9 @@ EOT
 
 FROM base AS buildx
 WORKDIR /usr/src/moby-tool
-COPY tools/buildx/go.mod tools/buildx/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=bind,source=tools/buildx,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=buildx-build-$TARGETPLATFORM <<EOT
   set -ex
   go mod download
@@ -464,9 +462,9 @@ EOT
 
 FROM base AS compose
 WORKDIR /usr/src/moby-tool
-COPY tools/compose/go.mod tools/compose/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=bind,source=tools/compose,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=compose-build-$TARGETPLATFORM <<EOT
   set -ex
   go mod download
@@ -711,9 +709,9 @@ COPY --from=gotestsum /build/gotestsum /gotestsum.exe
 
 FROM base AS buildctl
 WORKDIR /usr/src/moby-tool
-COPY tools/buildctl/go.mod tools/buildctl/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=bind,source=tools/buildctl,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=buildctl-build-$TARGETPLATFORM <<EOT
   set -ex
   go mod download
@@ -939,9 +937,9 @@ CMD ["/bin/bash"]
 # go-swagger
 FROM api-native AS api-swagger
 WORKDIR /tmp/swagger
-COPY tools/swagger/go.mod tools/swagger/go.sum ./
 ARG TARGETPLATFORM
-RUN --mount=type=cache,target=/root/.cache/go-build,id=swagger-build-$TARGETPLATFORM \
+RUN --mount=type=bind,source=tools/swagger,target=/tmp/swagger,ro \
+    --mount=type=cache,target=/root/.cache/go-build,id=swagger-build-$TARGETPLATFORM \
     --mount=type=cache,target=/go/pkg/mod \
     go mod download && go mod verify && \
     CGO_ENABLED=0 go build -mod=readonly -o /go/bin/swagger github.com/go-swagger/go-swagger/cmd/swagger && \
@@ -958,13 +956,12 @@ RUN cd scripts/swagger-spec && go mod download && go mod verify
 FROM go-alpine AS govulncheck-native
 WORKDIR /usr/src/moby
 RUN apk add --no-cache jq=1.8.2-r0 moreutils=0.70-r1
-COPY tools/govulncheck/go.mod tools/govulncheck/go.sum /tmp/govulncheck/
-RUN --mount=type=cache,target=/root/.cache \
+RUN --mount=type=bind,source=tools/govulncheck,target=/tmp/govulncheck,ro \
+    --mount=type=cache,target=/root/.cache \
     --mount=type=cache,target=/go/pkg/mod \
     cd /tmp/govulncheck && \
     go mod download && go mod verify && \
-    go build -mod=readonly -o /go/bin/govulncheck golang.org/x/vuln/cmd/govulncheck && \
-    rm -rf /tmp/govulncheck
+    go build -mod=readonly -o /go/bin/govulncheck golang.org/x/vuln/cmd/govulncheck
 
 FROM govulncheck-native AS govulncheck-run
 ARG FORMAT=text

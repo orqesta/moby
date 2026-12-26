@@ -6,7 +6,7 @@ This document describes how the Orqesta fork of Moby is currently assembled. It 
 
 The root Moby module and its `api`, `client`, `man` and `api/scripts/swagger-spec` modules use their own `go.mod` and `go.sum` files. Dependencies are resolved by the Go toolchain using those module definitions and checksum verification. No dependency `vendor/` tree is tracked in this fork.
 
-Go build tools use independent checked-in Go module manifests and checksum files. Buildx, Compose, Distribution Registry and Docker CLI v25.0.5 (integration) are compiled from the verified native modules in `tools/`. Docker CLI v29.9.3 (development) has its own canonical `tools/dockercli/go.mod` and `go.sum`, committed byte-for-byte from the upstream release's dependency manifests. The source-only module under `tools/dockercli/source` locks the exact upstream source archive and checksum using Go Modules. The source stage checks the upstream manifest contents against the committed canonical files, removes the upstream nonstandard names, and compiles the source as its own module. No dependency tree, build-time manifest rename, source patch, compiler language override, or alternative acquisition path is used. Manifest integrity is checked after compilation.
+Go build tools use independent checked-in Go module manifests and checksum files. Every external Go command build mounts its committed manifests read-only during module resolution and compilation. The Go module and build caches remain writable outside the manifest directory. Missing checksums or attempted manifest modifications fail the build rather than being silently accepted into an image layer. Buildx, Compose, Distribution Registry and Docker CLI v25.0.5 (integration) are compiled from the verified native modules in `tools/`. Docker CLI v29.9.3 (development) has its own canonical `tools/dockercli/go.mod` and `go.sum`, committed byte-for-byte from the upstream release's dependency manifests. The source-only module under `tools/dockercli/source` locks the exact upstream source archive and checksum using Go Modules. The source stage checks the upstream manifest contents against the committed canonical files and removes the upstream nonstandard names. The compile stage mounts the canonical go.mod and go.sum directly as read-only files instead of copying them into the source tree or creating temporary checksum files. No vendored dependency tree, source patch, compiler language override, or alternative acquisition path is used. The auxiliary source module is an outstanding upstream-layout constraint, not the general model for Go tools.
 
 From the root module:
 
@@ -51,7 +51,34 @@ The network diagnostic client, network database test tool and SSD are compiled f
 
 ## External dependencies and compatibility tests
 
-The native Go manifests are the dependency source for code and Go tools built by Moby. Inputs outside Go's module system (OS packages, the official Protobuf compiler, toolchains and external release binaries) are handled by the existing platform-specific build stages or provisioning scripts. There is no separate fixture factory, dependency registry or alternative module manager.
+## Dependency classification and build-time policy
+
+The implementation language and dependency boundary determine the acquisition mechanism, not whether a component is a service, a CLI, a build tool, or a program that accesses the kernel. All project build stages remain in the root multistage Dockerfile. Native packages come from the appropriate distribution's verified package sources; Go executables and Go libraries come from committed Go module manifests. A Go command that uses CGO still belongs to the Go module graph: only its C toolchain, headers and native libraries belong to the system package layer. Debian and Alpine may coexist in isolated stages, without mixing their ABIs or package repositories. The pinned Go toolchain image is a build prerequisite, not a Go module.
+
+| System package boundary | Components |
+| --- | --- |
+| Native init and runtime | Tini (docker-init), crun |
+| Native compilation and generation | GCC, Clang, LLVM, LLD, binutils/windmc, make, pkg-config, protoc, libprotobuf, libprotoc |
+| Native libraries and headers | libc, kernel headers, libseccomp, libnftables, libsystemd, libcap, libnl, libnet, libprotobuf-c, zlib, native compression libraries |
+| System services and security | systemd, D-Bus, firewalld, AppArmor |
+| Networking | iptables, nftables, iproute2, conntrack, ipvsadm, ping, netcat, net-tools |
+| Storage and namespaces | fuse-overlayfs, slirp4netns, uidmap, mount, util-linux, kmod, procps, e2fsprogs, xfsprogs, thin-provisioning-tools |
+| Compression and general tools | pigz, zstd, bzip2, xz, zip, Bash, curl, Git, jq, OpenSSH, CA certificates, passwd, sudo, file, moreutils |
+| Development utilities | vim, nano, patch, bash-completion, icoutils |
+| Native Windows test fixture | BusyBox (native package acquisition remains unresolved) |
+
+| Go module boundary | Components |
+| --- | --- |
+| Container runtimes and clients | containerd, ctr, runc, RootlessKit, runhcs shim, Docker CLI |
+| Image and service tooling | buildctl, Buildx, Compose, Distribution Registry |
+| Observability | OpenTelemetry Collector (migration pending; not a native system package) |
+| Development and security | Delve, gopls, golangci-lint, shfmt, govulncheck |
+| Test discovery and reports | gotestsum, gotestlist, teststat |
+| API and code generation | go-swagger, protoc-gen-go, protoc-gen-gogo, protoc-gen-gogofaster, protoc-gen-gogoslick, mobyextgen, gowinres |
+
+Go clients and bindings also remain in Go Modules. For example, runc uses `github.com/seccomp/libseccomp-golang` with the native libseccomp library; `github.com/coreos/go-systemd/v22` and `github.com/godbus/dbus/v5` interact with system services; `github.com/vishvananda/netlink`, `github.com/vishvananda/netns`, `golang.org/x/sys`, `github.com/moby/sys/*` and the containerd/opencontainers cgroups packages access kernel interfaces. The AppArmor and Seccomp profile packages, `github.com/opencontainers/selinux`, `github.com/Microsoft/go-winio` and `github.com/Microsoft/hcsshim` are Go dependencies, not replacements for every associated system prerequisite. The Go Protobuf runtime and Go code generators are separate from the C++ schema compiler. OpenTelemetry's API, SDK and instrumentation libraries are separate from the Collector executable.
+
+These tables classify the intended boundaries, not an assertion that every package is required or that every migration is finished. Own Go commands are built from their corresponding checked-in module and source; own native test fixtures are built from the repository's test sources, not acquired as external dependencies. The Python-based OpenAPI validator, the Windows BusyBox acquisition, the modern Docker CLI source module, and the Collector's existing image/MSI acquisition remain unresolved migration items. The crun package is a functional-test baseline only and is not approved for merge or distribution before security remediation. Do not introduce additional download mechanisms, fallback sources, alternate Dockerfiles, bridge code or temporary workflows to bypass these constraints. External upstream compatibility fixtures and their locked inputs remain distinct from Moby's own build dependencies. There is no separate fixture factory, dependency registry or alternative module manager.
 
 BuildKit's Linux integration image and harness are external compatibility tests, not dependencies of the Moby runtime build. The source checkout is locked to the full upstream commit in `build/buildkit-test.lock`; the Moby workflow does not modify it or copy its vendor tree into this repository. The upstream image uses its own vendor-mode compilation and has mutable internal inputs, including gocovmerge at latest. Those are upstream test-environment implementation details, not a second acquisition path for Moby Go dependencies. Moby's own test invocation requests read-only Go dependency resolution. Windows artifact builds consume the standalone native tool modules without a redundant BuildKit checkout; Windows tests use the locked external suite.
 
