@@ -52,6 +52,7 @@ RUN go telemetry off && [ "$(go telemetry)" = "off" ] || { echo "Failed to disab
 RUN echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
 COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
+COPY build/debian-apt.conf /etc/apt/apt.conf.d/99-moby-strict-update
 RUN apt-get update && apt-get install --no-install-recommends -y file
 ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
     GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
@@ -105,6 +106,7 @@ FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a4
 COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
 COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
+COPY build/debian-apt.conf /etc/apt/apt.conf.d/99-moby-strict-update
 RUN --mount=type=cache,sharing=locked,id=moby-frozen-images-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-frozen-images-aptcache,target=/var/cache/apt \
        apt-get update && apt-get install -y --no-install-recommends \
@@ -480,7 +482,7 @@ FROM base AS dev-tools
 # before merging or distributing the development image.
 RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-dev-aptcache,target=/var/cache/apt \
-        apt-get -o APT::Update::Error-Mode=any update && apt-get install -y --no-install-recommends crun=1.21-1 \
+        apt-get update && apt-get install -y --no-install-recommends crun=1.21-1 \
         && test "$(dpkg-query -W -f='${Version}' crun)" = '1.21-1' \
         && /usr/bin/crun --version
 COPY --link --from=frozen-images /build/ /docker-frozen-images
@@ -580,10 +582,7 @@ RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
             xfsprogs \
             xz-utils \
             zip \
-            zstd
-RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-dev-aptcache,target=/var/cache/apt \
-        apt-get update && apt-get install --no-install-recommends -y \
+            zstd \
             gcc \
             pkg-config \
             libseccomp-dev \
@@ -779,7 +778,8 @@ FROM debian:trixie-slim@sha256:c85a2732e97694ea77237c61304b3bb410e0e961dd6ee9459
 COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
 COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
-RUN apt-get -o APT::Update::Error-Mode=any update && apt-get install -y --no-install-recommends \
+COPY build/debian-apt.conf /etc/apt/apt.conf.d/99-moby-strict-update
+RUN apt-get update && apt-get install -y --no-install-recommends \
         apparmor \
         ca-certificates \
         e2fsprogs \
@@ -1001,6 +1001,7 @@ FROM debian:trixie-slim@sha256:c85a2732e97694ea77237c61304b3bb410e0e961dd6ee9459
 COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
 COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
+COPY build/debian-apt.conf /etc/apt/apt.conf.d/99-moby-strict-update
 
 FROM auxiliary-runtime AS native-test-fixtures
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
