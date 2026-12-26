@@ -8,11 +8,23 @@ permissions: {}
 
 on:
   workflow_call:
+    outputs:
+      ci:
+        value: ${{ jobs.run.outputs.ci }}
+      windows:
+        value: ${{ jobs.run.outputs.windows }}
+      bin_image:
+        value: ${{ jobs.run.outputs.bin_image }}
 
 jobs:
   run:
     permissions:
+      contents: read
       pull-requests: read
+    outputs:
+      ci: ${{ steps.scope.outputs.ci }}
+      windows: ${{ steps.scope.outputs.windows }}
+      bin_image: ${{ steps.scope.outputs.bin_image }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -77,3 +89,19 @@ jobs:
           echo "See https://github.com/moby/moby/blob/master/CONTRIBUTING.md#sign-your-work"
           echo "DCO 1.1: https://developercertificate.org/"
           exit 1
+      - name: Checkout validation policy
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Test validation scope policy
+        if: github.event_name == 'pull_request'
+        run: node --test .github/scripts/pr-scope.test.js
+      - name: Determine validation scope
+        if: github.event_name == 'pull_request'
+        id: scope
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await require('./.github/scripts/pr-scope.js').run({ github, context, core });

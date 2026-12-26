@@ -1,35 +1,16 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 ARG GO_VERSION=1.27.4
-ARG BASE_DEBIAN_DISTRO=trixie
-ARG GOLANG_IMAGE="golang:${GO_VERSION}-${BASE_DEBIAN_DISTRO}"
 
-# XX_VERSION specifies the version of the xx utility to use.
-# It must be a valid tag in the docker.io/tonistiigi/xx image repository.
-ARG XX_VERSION=1.10.0
-
-# DOCKERCLI_VERSION is the version of the CLI to install in the dev-container.
-# renovate: datasource=github-tags depName=docker/cli versioning=semver
-ARG DOCKERCLI_VERSION=v29.9.3
-ARG DOCKERCLI_REPOSITORY="https://github.com/docker/cli.git"
-
-# cli version used for integration-cli tests
-ARG DOCKERCLI_INTEGRATION_REPOSITORY="https://github.com/docker/cli.git"
-ARG DOCKERCLI_INTEGRATION_VERSION=v25.0.5
-
-# BUILDX_VERSION is the version of buildx to install in the dev container.
-ARG BUILDX_VERSION=0.39.0
-
-# COMPOSE_VERSION is the version of compose to install in the dev container.
-ARG COMPOSE_VERSION=v5.7.1
+# External executables and cross-compilation helpers are fixed below.
 
 ARG SYSTEMD="false"
 ARG FIREWALLD="false"
 ARG DOCKER_STATIC=1
-
-# REGISTRY_VERSION is the version of the registry to use for integration tests.
-# It must be a valid tag in the docker.io/library/registry image repository.
-ARG REGISTRY_VERSION=3.1.2
+ARG WINDOWS_BASE_IMAGE=mcr.microsoft.com/windows/servercore
+ARG WINDOWS_BASE_IMAGE_TAG=ltsc2022@sha256:f1a914079973258061ddbc95a9af579eab2ee252a6fddb254b1be5d769761acd
+ARG BUSYBOX_VERSION=FRP-5007-g82accfc19
+ARG BUSYBOX_SHA256SUM=8263abc2aee6b6f3b3c41aa704bee98987bf7b1ea9bce833f75c7bce89ec1602
 
 # delve is currently only supported on linux/amd64, linux/arm64, and linux/ppc64le;
 # https://github.com/go-delve/delve/blob/v1.26.0/pkg/proc/native/support_sentinel.go#L1
@@ -43,18 +24,25 @@ ARG DELVE_SUPPORTED=${DELVE_SUPPORTED#linux/riscv64}
 ARG DELVE_SUPPORTED=${DELVE_SUPPORTED:+"unsupported"}
 ARG DELVE_SUPPORTED=${DELVE_SUPPORTED:-"supported"}
 
-# cross compilation helper
-FROM --platform=$BUILDPLATFORM tonistiigi/xx:${XX_VERSION} AS xx
+# This native Windows test-fixture target must be first: the Windows legacy
+# builder dispatches stages up to the selected target. Linux BuildKit builds
+# only the reachable Linux-hosted stages below.
+FROM ${WINDOWS_BASE_IMAGE}:${WINDOWS_BASE_IMAGE_TAG} AS windows-busybox
+ARG BUSYBOX_VERSION
+ARG BUSYBOX_SHA256SUM
+SHELL ["powershell", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"]
+RUN New-Item -ItemType Directory -Force C:/bin | Out-Null
+ADD https://github.com/moby/busybox/releases/download/${BUSYBOX_VERSION}/busybox-w64-${BUSYBOX_VERSION}.exe /bin/busybox.exe
+RUN if ((Get-FileHash -Path C:/bin/busybox.exe -Algorithm SHA256).Hash -ne $env:BUSYBOX_SHA256SUM) { throw 'BusyBox checksum mismatch' }
+RUN $applets = & C:/bin/busybox.exe --list; if ($LASTEXITCODE -ne 0) { throw 'BusyBox applet enumeration failed' }; foreach ($applet in $applets) { if ($applet -ne 'busybox') { & cmd /c mklink ('C:\bin\' + $applet + '.exe') 'C:\bin\busybox.exe'; if ($LASTEXITCODE -ne 0) { throw "BusyBox applet link failed: $applet" } } }
+RUN [Environment]::SetEnvironmentVariable('Path', ('C:\bin;' + [Environment]::GetEnvironmentVariable('Path', 'Machine')), 'Machine')
+CMD ["sh"]
 
-# dummy stage to make sure the image is built for deps that don't support some
-# architectures
-FROM --platform=$BUILDPLATFORM busybox AS build-dummy
-RUN mkdir -p /build
-FROM scratch AS binary-dummy
-COPY --from=build-dummy /build /build
+# cross compilation helper
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
 
 # base
-FROM --platform=$BUILDPLATFORM ${GOLANG_IMAGE} AS base
+FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS base
 COPY --from=xx / /
 # Disable collecting local telemetry, as collected by Go and Delve;
 #
@@ -62,27 +50,63 @@ COPY --from=xx / /
 # - https://go.dev/doc/telemetry#background
 RUN go telemetry off && [ "$(go telemetry)" = "off" ] || { echo "Failed to disable Go telemetry"; exit 1; }
 RUN echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
+COPY build/debian-apt.conf /etc/apt/apt.conf.d/99-moby-strict-update
 RUN apt-get update && apt-get install --no-install-recommends -y file
-ENV GOTOOLCHAIN=local
+ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
+    GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+    GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
 
-FROM base AS criu
-ADD --chmod=0644 https://download.opensuse.org/repositories/devel:/tools:/criu/Debian_11/Release.key /etc/apt/trusted.gpg.d/criu.gpg.asc
-RUN --mount=type=cache,sharing=locked,id=moby-criu-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-criu-aptcache,target=/var/cache/apt \
-        echo 'deb https://download.opensuse.org/repositories/devel:/tools:/criu/Debian_12/ /' > /etc/apt/sources.list.d/criu.list \
-        && apt-get update \
-        && apt-get install -y --no-install-recommends criu \
-        && install -D /usr/sbin/criu /build/criu \
-        && /build/criu --version
+
+# Prepare native build prerequisites independently of Go module resolution.
+# These stages are shared only by consumers that actually need the packages.
+FROM base AS native-compiler
+ARG TARGETPLATFORM
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install -y --no-install-recommends \
+            gcc \
+            pkg-config
+
+FROM native-compiler AS native-libc
+ARG TARGETPLATFORM
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install -y --no-install-recommends \
+            libc6-dev \
+            linux-libc-dev
+
+FROM native-libc AS native-seccomp
+ARG TARGETPLATFORM
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install -y --no-install-recommends \
+            libseccomp-dev
 
 # registry
-FROM distribution/distribution:${REGISTRY_VERSION} AS registry
-RUN mkdir /build && mv /bin/registry /build/registry
+FROM base AS registry
+WORKDIR /usr/src/moby-tool
+ARG TARGETPLATFORM
+RUN --mount=type=bind,source=tools/registry,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=registry-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -ldflags '-s -w -X github.com/distribution/distribution/v3/version.version=3.1.2 -X github.com/distribution/distribution/v3/version.revision=3220848f15d9279c66a41aa0a257469e6aede1e9 -X github.com/distribution/distribution/v3/version.mainpkg=github.com/distribution/distribution/v3' -o /build/registry github.com/distribution/distribution/v3/cmd/registry
+  xx-verify --static /build/registry
+EOT
 
 # frozen-images
 # See also frozenImages in "testutil/environment/protect.go" (which needs to
 # be updated when adding images to this list)
-FROM debian:${BASE_DEBIAN_DISTRO} AS frozen-images
+FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS frozen-images
+# Bootstrap HTTPS trust from the pinned toolchain image before using Snapshot.
+COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
+COPY build/debian-apt.conf /etc/apt/apt.conf.d/99-moby-strict-update
 RUN --mount=type=cache,sharing=locked,id=moby-frozen-images-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-frozen-images-aptcache,target=/var/cache/apt \
        apt-get update && apt-get install -y --no-install-recommends \
@@ -103,110 +127,77 @@ RUN /download-frozen-image-v2.sh /build \
         hello-world:arm64@sha256:963612c5503f3f1674f315c67089dee577d8cc6afc18565e0b4183ae355fb343
 
 # delve
-FROM base AS delve-src
-WORKDIR /usr/src/delve
-# DELVE_VERSION specifies the version of the Delve debugger binary
-# from the https://github.com/go-delve/delve repository.
-# It can be used to run Docker with a possibility of
-# attaching debugger to it.
-ARG DELVE_VERSION=v1.26.3
-ADD https://github.com/go-delve/delve.git?ref=${DELVE_VERSION}&keep-git-dir=1 .
-
 FROM base AS delve-supported
-WORKDIR /usr/src/delve
+WORKDIR /usr/src/moby-tool
 ARG TARGETPLATFORM
-RUN --mount=from=delve-src,src=/usr/src/delve,rw \
-    --mount=type=cache,target=/root/.cache/go-build,id=delve-build-$TARGETPLATFORM \
+RUN --mount=type=bind,source=tools/delve,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod <<EOT
   set -ex
-  xx-go build -o /build/dlv ./cmd/dlv
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -o /build/dlv github.com/go-delve/delve/cmd/dlv
   xx-verify /build/dlv
 EOT
 
-FROM binary-dummy AS delve-unsupported
-FROM delve-${DELVE_SUPPORTED} AS delve
-
 FROM base AS gowinres
-# GOWINRES_VERSION defines go-winres tool version
-ARG GOWINRES_VERSION=v0.3.1
-ADD https://github.com/tc-hib/go-winres.git?ref=${GOWINRES_VERSION}&keep-git-dir=1 /go/src/github.com/tc-hib/go-winres
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-        cd /go/src/github.com/tc-hib/go-winres && \
-        GOBIN=/build CGO_ENABLED=0 go install . \
-     && /build/go-winres --help
+WORKDIR /usr/src/moby-tool
+RUN --mount=type=bind,source=tools/winres,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 go build -mod=readonly -o /build/go-winres github.com/tc-hib/go-winres
+EOT
 
-# containerd
-FROM base AS containerd-src
-WORKDIR /usr/src/containerd
-# CONTAINERD_VERSION is the version of containerd to use for CI and static binaries.
-# It is used to build containerd binaries, and used for the integration tests.
-# The distributed docker .deb and .rpm packages depend on a separate (containerd.io)
-# package, which may be a different version than specified here.
-ARG CONTAINERD_VERSION=v2.4.2
-ADD https://github.com/containerd/containerd.git?ref=${CONTAINERD_VERSION}&keep-git-dir=1 .
-
-FROM base AS containerd-build
-WORKDIR /go/src/github.com/containerd/containerd
+# containerd and its Linux shim are Go commands with their own locked module.
+FROM native-compiler AS containerd-build
+WORKDIR /usr/src/moby-tool
 ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-containerd-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-containerd-aptcache,target=/var/cache/apt \
-        apt-get update && xx-apt-get install -y --no-install-recommends \
-            gcc \
-            pkg-config
 ARG DOCKER_STATIC
-RUN --mount=from=containerd-src,src=/usr/src/containerd,rw \
+RUN --mount=type=bind,source=tools/containerd,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=containerd-build-$TARGETPLATFORM <<EOT
-  set -e
-
-  make_flags=
+  set -ex
+  go mod download
+  go mod verify
+  tags="grpcnotrace urfave_cli_no_docs"
+  ldflags="-X github.com/containerd/containerd/v2/version.Version=v2.4.2 -X github.com/containerd/containerd/v2/version.Revision=b7a25261e029d68978bbf290df0a62fc819b3c51 -X github.com/containerd/containerd/v2/version.Package=github.com/containerd/containerd/v2 -s -w"
   verify_flags=
   cgo_enabled=1
   if [ "$DOCKER_STATIC" = "1" ]; then
-      make_flags=STATIC=1
+      tags="$tags osusergo netgo static_build"
+      ldflags="$ldflags -extldflags -static"
       verify_flags=--static
       cgo_enabled=0
   fi
-
-  set -x
-  xx-go --wrap
-  binaries="bin/containerd bin/ctr"
   exe_suffix=
   if [ "$(xx-info os)" = "windows" ]; then
       exe_suffix=.exe
-  else
-      binaries="$binaries bin/containerd-shim-runc-v2"
   fi
-  CC="$(xx-info)-gcc" CGO_ENABLED=$cgo_enabled make $make_flags BUILDTAGS=grpcnotrace $binaries
   mkdir /build
-  for binary in $binaries; do
-      xx-verify $verify_flags "$binary"
-      mv "$binary" "/build/${binary##*/}$exe_suffix"
+  for command in containerd ctr; do
+      CGO_ENABLED=$cgo_enabled xx-go build -mod=readonly -trimpath -tags "$tags" -ldflags "$ldflags" -o "/build/$command$exe_suffix" "github.com/containerd/containerd/v2/cmd/$command"
+      xx-verify $verify_flags "/build/$command$exe_suffix"
   done
-EOT
-
-FROM base AS runhcs-src
-WORKDIR /usr/src/hcsshim
-# Override the shim version tested with the selected containerd release.
-ARG RUNHCS_REF
-RUN --mount=from=containerd-src,src=/usr/src/containerd,target=/usr/src/containerd <<EOT
-  set -ex
-  if [ -z "$RUNHCS_REF" ]; then
-      RUNHCS_REF=$(cat /usr/src/containerd/script/setup/runhcs-version)
+  if [ "$(xx-info os)" != "windows" ]; then
+      CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -tags "$tags no_grpc" -ldflags "$ldflags" -o /build/containerd-shim-runc-v2 github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2
+      xx-verify --static /build/containerd-shim-runc-v2
   fi
-  git init .
-  git remote add origin https://github.com/Microsoft/hcsshim.git
-  git fetch --depth=1 origin "$RUNHCS_REF"
-  git checkout -q FETCH_HEAD
 EOT
 
+# Build the Windows shim using its own committed native tool module.
 FROM base AS runhcs-build
-WORKDIR /usr/src/hcsshim
+WORKDIR /usr/src/moby-tool
 ARG TARGETPLATFORM
-RUN --mount=from=runhcs-src,src=/usr/src/hcsshim,rw \
+RUN --mount=type=bind,source=tools/runhcs,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=runhcs-build-$TARGETPLATFORM <<EOT
   set -ex
-  CGO_ENABLED=0 xx-go build -mod=mod -o /build/containerd-shim-runhcs-v1.exe ./cmd/containerd-shim-runhcs-v1
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/containerd-shim-runhcs-v1.exe github.com/Microsoft/hcsshim/cmd/containerd-shim-runhcs-v1
   xx-verify --static /build/containerd-shim-runhcs-v1.exe
 EOT
 
@@ -216,266 +207,294 @@ COPY --from=runhcs-build /build/ /build/
 FROM containerd-${TARGETOS} AS containerd
 
 FROM base AS golangci_lint
-ARG GOLANGCI_LINT_VERSION=v2.14.0
-ADD https://github.com/golangci/golangci-lint.git?ref=${GOLANGCI_LINT_VERSION}&keep-git-dir=1 /go/src/github.com/golangci/golangci-lint
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-        cd /go/src/github.com/golangci/golangci-lint && \
-        GOBIN=/build CGO_ENABLED=0 go install ./cmd/golangci-lint \
-     && /build/golangci-lint --version
-
+WORKDIR /usr/src/moby-tool
+RUN --mount=type=bind,source=tools/lint,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 go build -mod=readonly -o /build/golangci-lint github.com/golangci/golangci-lint/v2/cmd/golangci-lint
+EOT
 FROM base AS gotestsum
-# GOTESTSUM_VERSION is the version of gotest.tools/gotestsum to install.
-ARG GOTESTSUM_VERSION=v1.13.0
-ADD https://github.com/gotestyourself/gotestsum.git?ref=${GOTESTSUM_VERSION}&keep-git-dir=1 /go/src/gotest.tools/gotestsum
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-        cd /go/src/gotest.tools/gotestsum && \
-        GOBIN=/build CGO_ENABLED=0 go install . \
-     && /build/gotestsum --version
+WORKDIR /usr/src/moby-tool
+ARG TARGETPLATFORM
+RUN --mount=type=bind,source=tools/gotestsum,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build,id=gotestsum-build-$TARGETPLATFORM \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/gotestsum gotest.tools/gotestsum
+  xx-verify --static /build/gotestsum
+EOT
+# CI reporting and test discovery use the same verified module builds.
+FROM base AS teststat
+WORKDIR /usr/src/moby-tool
+ARG TARGETPLATFORM
+RUN --mount=type=bind,source=tools/teststat,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build,id=teststat-build-$TARGETPLATFORM \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/teststat github.com/vearutop/teststat
+  xx-verify --static /build/teststat
+EOT
+
+FROM base AS gotestlist
+WORKDIR /usr/src/moby-tool
+ARG TARGETPLATFORM
+RUN --mount=type=bind,source=tools/gotestlist,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build,id=gotestlist-build-$TARGETPLATFORM \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/gotestlist github.com/crazy-max/gotestlist/cmd/gotestlist
+  xx-verify --static /build/gotestlist
+EOT
+
+FROM scratch AS ci-tools
+COPY --from=teststat /build/teststat /teststat
+COPY --from=gotestlist /build/gotestlist /gotestlist
 
 FROM base AS shfmt
-ARG SHFMT_VERSION=v3.14.1
-ADD https://github.com/mvdan/sh.git?ref=${SHFMT_VERSION}&keep-git-dir=1 /go/src/mvdan.cc/sh
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-        cd /go/src/mvdan.cc/sh && \
-        GOBIN=/build CGO_ENABLED=0 go install ./cmd/shfmt \
-     && /build/shfmt --version
-
+WORKDIR /usr/src/moby-tool
+RUN --mount=type=bind,source=tools/shfmt,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 go build -mod=readonly -o /build/shfmt mvdan.cc/sh/v3/cmd/shfmt
+EOT
 FROM base AS gopls
-# No ARG GOPLS_VERSION, as gopls is only used for devcontainer
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-        GOBIN=/build CGO_ENABLED=0 go install "golang.org/x/tools/gopls@latest" \
-     && /build/gopls version
+WORKDIR /usr/src/moby-tool
+RUN --mount=type=bind,source=tools/gopls,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 go build -mod=readonly -o /build/gopls golang.org/x/tools/gopls
+EOT
+
+# Resolve the exact CLI source using a source-only native Go module.
+# The build manifests have their standard names in the repository. They are
+# identical to the release's nonstandard vendor.mod and vendor.sum files.
+FROM base AS dockercli-source
+WORKDIR /usr/src/moby-tool
+RUN --mount=type=bind,source=tools/dockercli/source,target=/usr/src/moby-tool,ro \
+    --mount=type=bind,source=tools/dockercli,target=/usr/src/dockercli-manifests,ro \
+    --mount=type=cache,target=/go/pkg/mod <<EOT
+  set -ex
+  test "$(go list -m -f '{{.Version}}' github.com/docker/cli)" = v29.9.3+incompatible
+  go mod download
+  go mod verify
+  cp -a "$(go list -m -f '{{.Dir}}' github.com/docker/cli)" /usr/src/dockercli
+  chmod u+w /usr/src/dockercli
+  cd /usr/src/dockercli
+  test ! -d vendor
+  test ! -e go.mod
+  test ! -e go.sum
+  cmp vendor.mod /usr/src/dockercli-manifests/go.mod
+  cmp vendor.sum /usr/src/dockercli-manifests/go.sum
+  rm vendor.mod vendor.sum
+EOT
 
 FROM base AS dockercli
-WORKDIR /go/src/github.com/docker/cli
-ARG DOCKERCLI_REPOSITORY
-ARG DOCKERCLI_VERSION
+WORKDIR /usr/src/dockercli
+COPY --from=dockercli-source /usr/src/dockercli/ ./
 ARG TARGETPLATFORM
-RUN --mount=source=hack/dockerfile/cli.sh,target=/download-or-build-cli.sh \
-    --mount=type=cache,id=dockercli-git-$TARGETPLATFORM,sharing=locked,target=./.git \
-    --mount=type=cache,target=/root/.cache/go-build,id=dockercli-build-$TARGETPLATFORM \
-        rm -f ./.git/*.lock \
-     && /download-or-build-cli.sh ${DOCKERCLI_VERSION} ${DOCKERCLI_REPOSITORY} /build \
-     && /build/docker --version \
-     && /build/docker completion bash >/completion.bash
+ARG BUILDPLATFORM
+RUN --mount=type=bind,source=tools/dockercli/go.mod,target=/usr/src/dockercli/go.mod,ro \
+    --mount=type=bind,source=tools/dockercli/go.sum,target=/usr/src/dockercli/go.sum,ro \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=dockercli-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  ldflags='-s -w -X github.com/docker/cli/cli/version.Version=29.9.3 -X github.com/docker/cli/cli/version.GitCommit=5457199aa57c45e990c59c89cab5f02b817238d7'
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -tags grpcnotrace -ldflags "$ldflags" -o /build/docker ./cmd/docker
+  xx-verify --static /build/docker
+  if [ "$TARGETPLATFORM" = "$BUILDPLATFORM" ]; then
+      /build/docker --version
+      /build/docker completion bash > /completion.bash
+  else
+      CGO_ENABLED=0 go build -mod=readonly -trimpath -tags grpcnotrace -ldflags "$ldflags" -o /tmp/docker-host ./cmd/docker
+      /tmp/docker-host completion bash > /completion.bash
+      rm /tmp/docker-host
+  fi
+EOT
 
 FROM base AS dockercli-integration
-WORKDIR /go/src/github.com/docker/cli
-ARG DOCKERCLI_INTEGRATION_REPOSITORY
-ARG DOCKERCLI_INTEGRATION_VERSION
+WORKDIR /usr/src/moby-tool
 ARG TARGETPLATFORM
-RUN --mount=source=hack/dockerfile/cli.sh,target=/download-or-build-cli.sh \
-    --mount=type=cache,id=dockercli-git-$TARGETPLATFORM,sharing=locked,target=./.git \
-    --mount=type=cache,target=/root/.cache/go-build,id=dockercli-build-$TARGETPLATFORM \
-        rm -f ./.git/*.lock \
-     && /download-or-build-cli.sh ${DOCKERCLI_INTEGRATION_VERSION} ${DOCKERCLI_INTEGRATION_REPOSITORY} /build \
-     && /build/docker --version
-
-# runc
-FROM base AS runc-src
-WORKDIR /usr/src/runc
-# RUNC_VERSION sets the version of runc to install in the dev-container.
-# This version should usually match the version that is used by the containerd version
-# that is used. If you need to update runc, open a pull request in the containerd
-# project first, and update both after that is merged.
-# renovate: datasource=github-tags depName=opencontainers/runc
-ARG RUNC_VERSION=v1.5.3
-ADD https://github.com/opencontainers/runc.git?ref=${RUNC_VERSION}&keep-git-dir=1 .
-
-FROM base AS runc-build
-WORKDIR /go/src/github.com/opencontainers/runc
-ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-runc-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-runc-aptcache,target=/var/cache/apt \
-        apt-get update && xx-apt-get install -y --no-install-recommends \
-            gcc \
-            libc6-dev \
-            linux-libc-dev \
-            libseccomp-dev \
-            pkg-config
-ARG DOCKER_STATIC
-RUN --mount=from=runc-src,src=/usr/src/runc,rw \
-    --mount=type=cache,target=/root/.cache/go-build,id=runc-build-$TARGETPLATFORM <<EOT
-  set -e
-  xx-go --wrap
-
-  target=runc
-  verify_flags=
-  if [ "$DOCKER_STATIC" = "1" ]; then
-    target=static
-    verify_flags=--static
-  fi
-
-  set -x
-  CGO_ENABLED=1 make RUNC_BUILDTAGS="-libpathrs" "$target"
-  xx-verify $verify_flags runc
-  mkdir /build
-  mv runc /build/
-EOT
-
-FROM runc-build AS runc-linux
-FROM binary-dummy AS runc-windows
-FROM runc-${TARGETOS} AS runc
-
-# tini
-FROM base AS tini-src
-WORKDIR /usr/src/tini
-# TINI_VERSION specifies the version of tini (docker-init) to build. This
-# binary is used when starting containers with the `--init` option.
-ARG TINI_VERSION=v0.19.0
-ADD https://github.com/krallin/tini.git?ref=${TINI_VERSION}&keep-git-dir=1 .
-
-FROM base AS tini-build
-WORKDIR /go/src/github.com/krallin/tini
-RUN --mount=type=cache,sharing=locked,id=moby-tini-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-tini-aptcache,target=/var/cache/apt \
-        apt-get update && apt-get install -y --no-install-recommends cmake
-ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-tini-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-tini-aptcache,target=/var/cache/apt \
-        xx-apt-get install -y --no-install-recommends \
-            gcc \
-            libc6-dev \
-            linux-libc-dev \
-            pkg-config
-RUN --mount=from=tini-src,src=/usr/src/tini,rw \
-    --mount=type=cache,target=/root/.cache/go-build,id=tini-build-$TARGETPLATFORM <<EOT
+RUN --mount=type=bind,source=tools/dockercli-integration,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=dockercli-integration-build-$TARGETPLATFORM <<EOT
   set -ex
-  CC=$(xx-info)-gcc cmake .
-  make tini-static
-  xx-verify --static tini-static
-  mkdir /build
-  mv tini-static /build/docker-init
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -ldflags '-s -w -X github.com/docker/cli/cli/version.Version=25.0.5 -X github.com/docker/cli/cli/version.GitCommit=5dc9bcc5b78ed23f12cdd68e4285ea1c216ce2a1' -o /build/docker github.com/docker/cli/cmd/docker
+  xx-verify --static /build/docker
 EOT
 
-FROM tini-build AS tini-linux
-FROM binary-dummy AS tini-windows
-FROM tini-${TARGETOS} AS tini
+# runc uses the verified command module, with the upstream Linux build tags.
+FROM native-seccomp AS runc-build
+WORKDIR /usr/src/moby-tool
+ARG TARGETPLATFORM
+ARG DOCKER_STATIC
+RUN --mount=type=bind,source=tools/runc,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=runc-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  tags="seccomp urfave_cli_no_docs"
+  ldflags="-X main.gitCommit=v1.5.3-0-g46365c629"
+  buildmode=
+  verify_flags=
+  arch=$(xx-go env GOARCH)
+  if [ "$DOCKER_STATIC" = "1" ]; then
+      tags="$tags netgo osusergo"
+      verify_flags=--static
+      case "$arch" in
+          amd64|arm64)
+              buildmode=-buildmode=pie
+              ldflags="$ldflags -linkmode external -extldflags -static-pie"
+              ;;
+          *)
+              ldflags="$ldflags -extldflags -static"
+              ;;
+      esac
+  else
+      case "$arch" in
+          386|amd64|arm|arm64|loong64|ppc64le|riscv64|s390x) buildmode=-buildmode=pie ;;
+      esac
+  fi
+  CGO_ENABLED=1 xx-go build -mod=readonly -trimpath $buildmode -tags "$tags" -ldflags "$ldflags" -o /build/runc github.com/opencontainers/runc
+  xx-verify $verify_flags /build/runc
+EOT
+
+# Tini is a native system prerequisite. Obtain the static executable for
+# the requested architecture from the signed Debian snapshot, without
+# installing or executing foreign-architecture packages on the build host.
+FROM base AS native-init
+ARG TARGETPLATFORM
+WORKDIR /tmp/tini-package
+RUN <<EOT
+  set -ex
+  test "$(xx-info os)" = linux
+  arch=$(xx-info debian-arch)
+  version=0.19.0-3+b8
+  if [ "$arch" != "$(dpkg --print-architecture)" ]; then
+      dpkg --add-architecture "$arch"
+  fi
+  apt-get update
+  apt-get download "tini:$arch=$version"
+  set -- tini_*.deb
+  test "$#" -eq 1
+  test -f "$1"
+  test "$(dpkg-deb -f "$1" Package)" = tini
+  test "$(dpkg-deb -f "$1" Architecture)" = "$arch"
+  test "$(dpkg-deb -f "$1" Version)" = "$version"
+  dpkg-deb -x "$1" extracted
+  install -D -m 0755 extracted/usr/bin/tini-static /build/docker-init
+  xx-verify --static /build/docker-init
+  rm -rf extracted "$1" /var/lib/apt/lists/*
+EOT
 
 # rootlesskit
-FROM base AS rootlesskit-src
-WORKDIR /usr/src/rootlesskit
-
-# ROOTLESSKIT_VERSION is the version of rootlesskit to install in the dev-container.
-# renovate: datasource=github-tags depName=rootless-containers/rootlesskit
-ARG ROOTLESSKIT_VERSION=v3.3.0
-ADD https://github.com/rootless-containers/rootlesskit.git?ref=${ROOTLESSKIT_VERSION}&keep-git-dir=1 .
-
-FROM base AS rootlesskit-build
-WORKDIR /go/src/github.com/rootless-containers/rootlesskit
+FROM native-libc AS rootlesskit-build
+WORKDIR /usr/src/moby-tool
 ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-rootlesskit-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-rootlesskit-aptcache,target=/var/cache/apt \
-        apt-get update && xx-apt-get install -y --no-install-recommends \
-            gcc \
-            libc6-dev \
-            linux-libc-dev \
-            pkg-config
 ARG DOCKER_STATIC
-RUN --mount=from=rootlesskit-src,src=/usr/src/rootlesskit,rw \
+RUN --mount=type=bind,source=tools/rootlesskit,target=/usr/src/moby-tool,ro \
     --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=rootlesskit-build-$TARGETPLATFORM <<EOT
   set -e
 
+  go mod download
+  go mod verify
   if [ "$DOCKER_STATIC" = "1" ]; then
       set -x
       export CGO_ENABLED=0
-      xx-go build -tags=urfave_cli_no_docs -ldflags='-s -w' -o /build/rootlesskit ./cmd/rootlesskit
+      xx-go build -tags=urfave_cli_no_docs -ldflags='-s -w' -o /build/rootlesskit github.com/rootless-containers/rootlesskit/v3/cmd/rootlesskit
       xx-verify --static /build/rootlesskit
   else
       set -x
       export CGO_ENABLED=1
-      xx-go build -ldflags='-s -w -linkmode=external' -o /build/rootlesskit ./cmd/rootlesskit
+      xx-go build -ldflags='-s -w -linkmode=external' -o /build/rootlesskit github.com/rootless-containers/rootlesskit/v3/cmd/rootlesskit
       xx-verify /build/rootlesskit
   fi
 EOT
 COPY --link ./contrib/dockerd-rootless.sh /build/
 COPY --link ./contrib/dockerd-rootless-setuptool.sh /build/
 
-FROM rootlesskit-build AS rootlesskit-linux
-FROM binary-dummy AS rootlesskit-windows
-FROM rootlesskit-${TARGETOS} AS rootlesskit
-
-FROM base AS crun
-# CRUN_VERSION is the version of crun to install in the dev-container.
-# renovate: datasource=github-tags depName=containers/crun
-ARG CRUN_VERSION=1.31
-RUN --mount=type=cache,sharing=locked,id=moby-crun-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-crun-aptcache,target=/var/cache/apt \
-        apt-get update && apt-get install -y --no-install-recommends \
-            autoconf \
-            automake \
-            build-essential \
-            libcap-dev \
-            libjson-c-dev \
-            libprotobuf-c-dev \
-            libseccomp-dev \
-            libsystemd-dev \
-            libtool \
-            pkgconf \
-            python3 \
-            ;
-WORKDIR /tmp/crun-build
-ADD https://github.com/containers/crun.git?ref=${CRUN_VERSION}&keep-git-dir=1 .
-RUN ./autogen.sh && \
-    ./configure --bindir=/build && \
-    make -j install
-
-# containerutility
-FROM base AS containerutil-src
-WORKDIR /usr/src/containerutil
-ARG CONTAINERUTILITY_VERSION=aa1ba87e99b68e0113bd27ec26c60b88f9d4ccd9
-ADD https://github.com/docker-archive/windows-container-utility.git?commit=${CONTAINERUTILITY_VERSION}&keep-git-dir=1 .
-
-FROM base AS containerutil-build
-WORKDIR /usr/src/containerutil
+# Windows account SID utility: standard-library Windows API calls, no CGO.
+FROM base AS containerutility-build
+WORKDIR /usr/src/moby
+COPY go.mod go.sum ./
+COPY api/go.mod api/go.sum ./api/
+COPY client/go.mod client/go.sum ./client/
+COPY cmd/containerutility/ ./cmd/containerutility/
 ARG TARGETPLATFORM
-RUN xx-apt-get install -y --no-install-recommends \
-        gcc \
-        g++ \
-        libc6-dev \
-        pkg-config
-RUN --mount=from=containerutil-src,src=/usr/src/containerutil,rw \
-    --mount=type=cache,target=/root/.cache/go-build,id=containerutil-build-$TARGETPLATFORM <<EOT
+RUN --mount=type=cache,target=/root/.cache/go-build,id=containerutility-build-$TARGETPLATFORM <<EOT
   set -ex
-  CC="$(xx-info)-gcc" CXX="$(xx-info)-g++" make
-  xx-verify --static containerutility.exe
-  mkdir /build
-  mv containerutility.exe /build/
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/containerutility.exe ./cmd/containerutility
+  xx-verify --static /build/containerutility.exe
 EOT
 
-FROM binary-dummy AS containerutil-linux
-FROM containerutil-build AS containerutil-windows-amd64
-FROM containerutil-windows-${TARGETARCH} AS containerutil-windows
-FROM containerutil-${TARGETOS} AS containerutil
-FROM docker/buildx-bin:${BUILDX_VERSION} AS buildx
-FROM docker/compose-bin:${COMPOSE_VERSION} AS compose
+FROM base AS buildx
+WORKDIR /usr/src/moby-tool
+ARG TARGETPLATFORM
+RUN --mount=type=bind,source=tools/buildx,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=buildx-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -ldflags '-s -w -X github.com/docker/buildx/version.Version=v0.39.0 -X github.com/docker/buildx/version.Revision=360040a78d6113dc84e5d4dcdf0f438e1be7a41f -X github.com/docker/buildx/version.Package=github.com/docker/buildx' -o /buildx github.com/docker/buildx/cmd/buildx
+  xx-verify --static /buildx
+EOT
 
-FROM base AS dev-systemd-false
+FROM base AS compose
+WORKDIR /usr/src/moby-tool
+ARG TARGETPLATFORM
+RUN --mount=type=bind,source=tools/compose,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=compose-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -tags e2e -ldflags '-w -X github.com/docker/compose/v5/internal.Version=v5.7.1' -o /docker-compose github.com/docker/compose/v5/cmd
+  xx-verify --static /docker-compose
+EOT
+
+FROM base AS dev-tools
+# Install the native OCI compatibility runtime and its shared libraries using
+# the same signed Debian snapshot as the other system dependencies.
+# This version is for functional testing only; security updates are required
+# before merging or distributing the development image.
+RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-dev-aptcache,target=/var/cache/apt \
+        apt-get update && apt-get install -y --no-install-recommends crun=1.21-1 \
+        && test "$(dpkg-query -W -f='${Version}' crun)" = '1.21-1' \
+        && /usr/bin/crun --version
 COPY --link --from=frozen-images /build/ /docker-frozen-images
-COPY --link --from=delve         /build/ /usr/local/bin/
 COPY --link --from=gowinres      /build/ /usr/local/bin/
-COPY --link --from=tini          /build/ /usr/local/bin/
+COPY --link --from=native-init          /build/ /usr/local/bin/
 COPY --link --from=registry      /build/ /usr/local/bin/
 
-# Skip the CRIU stage for now, as the opensuse package repository is sometimes
-# unstable, and we're currently not using it in CI.
-#
-# FIXME(thaJeztah): re-enable this stage when https://github.com/moby/moby/issues/38963 is resolved (see https://github.com/moby/moby/pull/38984)
-# COPY --link --from=criu          /build/ /usr/local/bin/
 COPY --link --from=gotestsum     /build/ /usr/local/bin/
 COPY --link --from=golangci_lint /build/ /usr/local/bin/
 COPY --link --from=shfmt         /build/ /usr/local/bin/
-COPY --link --from=runc          /build/ /usr/local/bin/
+COPY --link --from=runc-build          /build/ /usr/local/bin/
 COPY --link --from=containerd    /build/ /usr/local/bin/
-COPY --link --from=rootlesskit   /build/ /usr/local/bin/
-COPY --link --from=containerutil /build/ /usr/local/bin/
-COPY --link --from=crun          /build/ /usr/local/bin/
-COPY --link hack/dockerfile/etc/docker/  /etc/docker/
+COPY --link --from=rootlesskit-build   /build/ /usr/local/bin/
+COPY --link build/config/daemon.json /etc/docker/daemon.json
 COPY --link --from=buildx        /buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --link --from=compose       /docker-compose /usr/libexec/docker/cli-plugins/docker-compose
 
@@ -489,6 +508,13 @@ VOLUME /home/unprivilegeduser/.local/share/docker
 # Wrap all commands in the "docker-in-docker" script to allow nested containers
 ENTRYPOINT ["hack/dind"]
 
+# Delve is deliberately absent on architectures it does not support.
+FROM dev-tools AS dev-delve-supported
+COPY --link --from=delve-supported /build/ /usr/local/bin/
+
+FROM dev-tools AS dev-delve-unsupported
+FROM dev-delve-${DELVE_SUPPORTED} AS dev-systemd-false
+
 FROM dev-systemd-false AS dev-systemd-true
 RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-dev-aptcache,target=/var/cache/apt \
@@ -497,6 +523,8 @@ RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
             dbus-user-session \
             systemd \
             systemd-sysv
+# Delegate cgroup controllers for rootless integration with systemd.
+COPY --link build/config/systemd/user@.service.d/delegate.conf /etc/systemd/system/user@.service.d/delegate.conf
 ENTRYPOINT ["hack/dind-systemd"]
 
 FROM dev-systemd-${SYSTEMD} AS dev-firewalld-false
@@ -506,6 +534,9 @@ RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-dev-aptcache,target=/var/cache/apt \
         apt-get update && apt-get install -y --no-install-recommends \
             firewalld
+# Static configuration is provisioned at build time and activated only
+# when the existing runtime FIREWALLD setting requests it.
+COPY --link build/config/firewalld/ /usr/share/moby/firewalld/
 
 FROM dev-firewalld-${FIREWALLD} AS dev-base
 RUN groupadd -r docker
@@ -540,7 +571,6 @@ RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
             libnftables-dev \
             libnl-3-200 \
             libprotobuf-c1 \
-            libyajl2 \
             nano \
             net-tools \
             netcat-openbsd \
@@ -555,10 +585,7 @@ RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
             xfsprogs \
             xz-utils \
             zip \
-            zstd
-RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-dev-aptcache,target=/var/cache/apt \
-        apt-get update && apt-get install --no-install-recommends -y \
+            zstd \
             gcc \
             pkg-config \
             libseccomp-dev \
@@ -568,28 +595,36 @@ COPY --link --from=dockercli             /build/ /usr/local/cli
 COPY --link --from=dockercli             /completion.bash /etc/bash_completion.d/docker
 COPY --link --from=dockercli-integration /build/ /usr/local/cli-integration
 
-FROM base AS build
-COPY --from=gowinres /build/ /usr/local/bin/
-WORKDIR /usr/src/moby
-ENV CGO_ENABLED=1
-RUN --mount=type=cache,sharing=locked,id=moby-build-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-build-aptcache,target=/var/cache/apt \
+# Complete the engine's native environment before resolving Go modules.
+FROM native-seccomp AS native-engine-linux
+ARG TARGETPLATFORM
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install --no-install-recommends -y \
+            libnftables-dev \
+            libsystemd-dev
+
+# Windows uses the cross compiler, not Linux-only kernel headers and libraries.
+FROM native-compiler AS native-engine-windows
+ARG TARGETPLATFORM
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
+        apt-get update && xx-apt-get install -y --no-install-recommends libc6-dev
+
+FROM native-engine-${TARGETOS} AS native-engine
+RUN --mount=type=cache,sharing=locked,id=moby-native-aptlib,target=/var/lib/apt \
+    --mount=type=cache,sharing=locked,id=moby-native-aptcache,target=/var/cache/apt \
         apt-get update && apt-get install --no-install-recommends -y \
             clang \
             lld \
             llvm \
             icoutils
+
+FROM native-engine AS build
+COPY --from=gowinres /build/ /usr/local/bin/
+WORKDIR /usr/src/moby
+ENV CGO_ENABLED=1
 ARG TARGETPLATFORM
-RUN --mount=type=cache,sharing=locked,id=moby-build-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-build-aptcache,target=/var/cache/apt \
-        xx-apt-get install --no-install-recommends -y \
-            gcc \
-            libc6-dev \
-            linux-libc-dev \
-            libnftables-dev \
-            libseccomp-dev \
-            libsystemd-dev \
-            pkg-config
 ARG DOCKER_BUILDTAGS
 ARG DOCKER_DEBUG
 ARG DOCKER_GITCOMMIT=HEAD
@@ -600,9 +635,6 @@ ARG PLATFORM
 ARG PRODUCT
 ARG DEFAULT_PRODUCT_LICENSE
 ARG PACKAGER_NAME
-# PREFIX overrides DEST dir in make.sh script otherwise it fails because of
-# read only mount in current work dir
-ENV PREFIX=/tmp
 RUN <<EOT
   set -ex
   # in bullseye arm64 target does not link with lld so configure it to use ld instead
@@ -611,29 +643,29 @@ RUN <<EOT
   fi
 EOT
 RUN --mount=type=bind,target=.,rw \
+    --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build,id=moby-build-$TARGETPLATFORM <<EOT
   set -e
 
-  target=dynbinary
-  verify_flags=
+  go mod download
+  go mod verify
+
+  case "$DOCKER_STATIC" in
+      1) mode=static; verify_flags=--static ;;
+      0) mode=dynamic; verify_flags= ;;
+      *) echo "Invalid DOCKER_STATIC: $DOCKER_STATIC" >&2; exit 1 ;;
+  esac
   exe_suffix=
-  if [ "$DOCKER_STATIC" = "1" ]; then
-      target=binary
-      verify_flags=--static
-  fi
   if [ "$(xx-info os)" = "windows" ]; then
       exe_suffix=.exe
   fi
 
   set -x
-  xx-go --wrap
-  PKG_CONFIG=$(xx-go env PKG_CONFIG) ./hack/make.sh "$target"
-  xx-verify $verify_flags "/tmp/bundles/${target}-daemon/dockerd${exe_suffix}"
+  go run -mod=readonly ./cmd/engine-build -compiler xx-go -mode "$mode" -out /build
+  xx-verify $verify_flags "/build/dockerd${exe_suffix}"
   if [ "$(xx-info os)" = "linux" ]; then
-      xx-verify $verify_flags "/tmp/bundles/${target}-daemon/docker-proxy"
+      xx-verify $verify_flags /build/docker-proxy
   fi
-  mkdir /build
-  mv /tmp/bundles/${target}-daemon/* /build/
 EOT
 
 # usage:
@@ -647,23 +679,58 @@ COPY --from=build /build/ /
 
 # usage:
 # > docker buildx bake all
-FROM scratch AS all
-COPY --link --from=tini          /build/ /
-COPY --link --from=runc          /build/ /
-COPY --link --from=containerd    /build/ /
-COPY --link --from=rootlesskit   /build/ /
-COPY --link --from=containerutil /build/ /
-COPY --link --from=build         /build  /
+FROM scratch AS all-linux
+COPY --link --from=native-init        /build/ /
+COPY --link --from=runc-build        /build/ /
+COPY --link --from=containerd-linux  /build/ /
+COPY --link --from=rootlesskit-build /build/ /
+COPY --link --from=build             /build/ /
+
+FROM scratch AS all-windows
+COPY --link --from=containerd-windows /build/ /
+COPY --link --from=containerutility-build /build/ /
+COPY --link --from=build              /build/ /
+
+FROM all-${TARGETOS} AS all
+
+
+# Export Windows binaries using the same Linux-hosted cross-compiler as binary-cross.
+FROM scratch AS windows-test-binaries
+COPY --from=containerutility-build /build/containerutility.exe /containerutility.exe
+COPY --from=build /build/dockerd.exe /dockerd.exe
+COPY --from=containerd /build/containerd.exe /containerd.exe
+COPY --from=containerd /build/ctr.exe /ctr.exe
+COPY --from=containerd /build/containerd-shim-runhcs-v1.exe /containerd-shim-runhcs-v1.exe
+COPY --from=dockercli-integration /build/docker /docker.exe
+COPY --from=buildx /buildx /docker-buildx.exe
+COPY --from=gotestsum /build/gotestsum /gotestsum.exe
+
+FROM base AS buildctl
+WORKDIR /usr/src/moby-tool
+ARG TARGETPLATFORM
+RUN --mount=type=bind,source=tools/buildctl,target=/usr/src/moby-tool,ro \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build,id=buildctl-build-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/buildctl github.com/moby/buildkit/cmd/buildctl
+  xx-verify --static /build/buildctl
+EOT
+
+FROM windows-test-binaries AS windows-buildkit-binaries
+COPY --from=registry /build/registry /registry.exe
+COPY --from=buildctl /build/buildctl /buildctl.exe
 
 # Tools and fixtures for running integration tests directly on a Linux host.
 # Build this for the host architecture; the Go toolchain and gotestsum run there.
-# The daemon and tests are compiled on the host by hack/make.sh.
+# The daemon is compiled on the guest by cmd/engine-build; test scripts run the suites.
 FROM scratch AS test-integration-deps
 COPY --link --from=base          /usr/local/go/ /usr/local/go/
-COPY --link --from=tini          /build/ /usr/local/bin/
-COPY --link --from=runc          /build/ /usr/local/bin/
+COPY --link --from=native-init          /build/ /usr/local/bin/
+COPY --link --from=runc-build          /build/ /usr/local/bin/
 COPY --link --from=containerd    /build/ /usr/local/bin/
-COPY --link --from=rootlesskit   /build/ /usr/local/bin/
+COPY --link --from=rootlesskit-build   /build/ /usr/local/bin/
 COPY --link --from=dockercli     /build/ /usr/local/bin/
 COPY --link --from=gotestsum     /build/ /usr/local/bin/
 COPY --link --from=registry      /build/ /usr/local/bin/
@@ -688,14 +755,350 @@ FROM dev-base AS devcontainer
 COPY --link . .
 COPY --link --from=gopls         /build/ /usr/local/bin/
 
-# usage:
+# Build the native entrypoint using only Go's standard library.
+FROM base AS dind-entrypoint
+WORKDIR /usr/src/moby
+ARG TARGETPLATFORM
+RUN --mount=type=bind,target=.,ro \
+    --mount=type=cache,target=/root/.cache/go-build,id=dind-entrypoint-$TARGETPLATFORM <<EOT
+  set -ex
+  CGO_ENABLED=0 go test -mod=readonly ./cmd/dind-entrypoint
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -ldflags '-s -w' -o /build/dind-entrypoint ./cmd/dind-entrypoint
+  xx-verify --static /build/dind-entrypoint
+EOT
+
+# Runtime only: use a signed Debian system base and the binaries built above.
 # > docker buildx bake dind
-# > docker run -d --restart always --privileged --name devdind -p 12375:2375 docker-dind --debug --host=tcp://0.0.0.0:2375 --tlsverify=false
-FROM docker:dind AS dind
-COPY --link --from=dockercli /build/docker /usr/local/bin/
-COPY --link --from=buildx    /buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
-COPY --link --from=compose   /docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
-COPY --link --from=all       / /usr/local/bin/
+# > docker run -d --privileged --name devdind -p 12376:2376 docker-dind --debug
+FROM debian:trixie-slim@sha256:c85a2732e97694ea77237c61304b3bb410e0e961dd6ee945997a06c788c545bb AS dind-runtime
+COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
+COPY build/debian-apt.conf /etc/apt/apt.conf.d/99-moby-strict-update
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        apparmor \
+        ca-certificates \
+        e2fsprogs \
+        fuse-overlayfs \
+        git \
+        iproute2 \
+        iptables \
+        kmod \
+        libnftables1 \
+        libseccomp2 \
+        libsystemd0 \
+        mount \
+        nftables \
+        openssh-client \
+        passwd \
+        pigz \
+        procps \
+        slirp4netns \
+        uidmap \
+        util-linux \
+        xfsprogs \
+        xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+RUN groupadd --gid 2375 docker \
+    && groupadd --system dockremap \
+    && useradd --system --no-create-home --shell /usr/sbin/nologin --gid dockremap dockremap \
+    && printf 'dockremap:165536:65536\n' >> /etc/subuid \
+    && printf 'dockremap:165536:65536\n' >> /etc/subgid \
+    && mkdir -p /certs/client
+ENV DOCKER_TLS_CERTDIR=/certs
+
+FROM dind-runtime AS dind
+COPY --link --from=all / /usr/local/bin/
+COPY --link --from=dockercli /build/docker /usr/local/bin/docker
+COPY --link --from=buildx /buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+COPY --link --from=compose /docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --link --from=dind-entrypoint /build/dind-entrypoint /usr/local/bin/dind-entrypoint
+COPY --chmod=0755 hack/dind /usr/local/bin/dind
+RUN docker --version && dockerd --version && docker buildx version && docker compose version
+VOLUME /var/lib/docker
+EXPOSE 2375 2376
+ENTRYPOINT ["/usr/local/bin/dind-entrypoint"]
+CMD []
+
+
+# Protocol buffer and generated source maintenance; only this target needs protoc.
+FROM base AS generation-native
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    protobuf-compiler=3.21.12-11+deb13u1 \
+    libprotobuf-dev=3.21.12-11+deb13u1 \
+    libprotobuf32t64=3.21.12-11+deb13u1 \
+    libprotobuf-lite32t64=3.21.12-11+deb13u1 \
+    libprotoc32t64=3.21.12-11+deb13u1 \
+    zlib1g-dev=1:1.3.dfsg+really1.3.1-1+deb13u1 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /usr/src/moby
+
+FROM generation-native AS generation-source
+WORKDIR /out
+COPY . .
+RUN <<EOT
+  set -ex
+  git config --global user.email "moby@example.com"
+  git config --global user.name "moby"
+  git init .
+  git add .
+  git commit -m 'init'
+EOT
+
+# Keep dependency resolution, tool compilation and generation in one build
+# operation so the module cache is shared without exporting it as an artifact.
+FROM generation-native AS generated
+RUN --mount=from=generation-source,source=/out,target=.,rw \
+    --mount=type=cache,target=/go/pkg/mod,id=moby-generate-modules,sharing=locked \
+    --mount=type=cache,target=/root/.cache/go-build,id=moby-generate-build <<EOT
+  set -ex
+  go mod download
+  go mod verify
+  go install -v tool
+  go build -v \
+    -o /usr/bin/pluginrpc-gen \
+    ./pkg/plugins/pluginrpc-gen
+  export GOGO_PROTOBUF_DIR="$(go list -m -f '{{.Dir}}' github.com/gogo/protobuf)"
+  test -f "$GOGO_PROTOBUF_DIR/gogoproto/gogo.proto"
+  go generate -v ./...
+  mkdir /out
+  git ls-files -m --others --exclude-standard -z -- 'profiles/seccomp/default.json' '**/*.pb.go' > /tmp/generated-files
+  tar --null -T /tmp/generated-files -cf /tmp/generated.tar
+  tar -C /out -xf /tmp/generated.tar
+EOT
+
+FROM scratch AS generate-files
+COPY --from=generated /out /
+
+FROM generation-native AS validate-generate-files
+RUN --mount=from=generation-source,source=/out,target=.,rw \
+    --mount=type=bind,from=generated,source=/out,target=/generated-files <<EOT
+  set -e
+  git add -A
+  if [ "$(ls -A /generated-files)" ]; then
+    cp -rf /generated-files/* .
+  fi
+  diff=$(git status --porcelain -- 'profiles/seccomp/default.json' '**/*.pb.go')
+  if [ -n "$diff" ]; then
+    echo >&2 'ERROR: The result of "go generate" differs. Please update with "make generate-files"'
+    echo "$diff"
+    exit 1
+  fi
+EOT
+
+# API documentation and validation tools.
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS go-alpine
+ENV GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
+    GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+    GOPRIVATE="" GONOPROXY=none GONOSUMDB=none GOINSECURE=""
+FROM go-alpine AS api-native
+RUN apk add --no-cache \
+    bash=5.3.9-r1 \
+    gdbm=1.26-r0 \
+    libbz2=1.0.8-r6 \
+    libexpat=2.11.0-r0 \
+    libffi=3.8.2-r0 \
+    libfyaml=0.9.5-r1 \
+    libgcc=15.2.0-r5 \
+    libncursesw=6.6_p20260516-r0 \
+    libpanelw=6.6_p20260516-r0 \
+    libstdc++=15.2.0-r5 \
+    make=4.4.1-r4 \
+    mpdecimal=4.0.1-r0 \
+    ncurses-terminfo-base=6.6_p20260516-r0 \
+    py3-pathspec=1.1.1-r0 \
+    py3-pathspec-pyc=1.1.1-r0 \
+    py3-pip=26.1.2-r1 \
+    py3-pip-pyc=26.1.2-r1 \
+    py3-yaml=6.0.3-r2 \
+    py3-yaml-pyc=6.0.3-r2 \
+    pyc=3.14.10-r2 \
+    python3=3.14.10-r2 \
+    python3-ndbm=3.14.10-r3 \
+    python3-pyc=3.14.10-r2 \
+    python3-pycache-pyc0=3.14.10-r2 \
+    readline=8.3.3-r1 \
+    sqlite-libs=3.53.4-r0 \
+    xz-libs=5.8.5-r0 \
+    yaml=0.2.5-r2 \
+    yamllint=1.38.0-r0 \
+    yamllint-pyc=1.38.0-r0
+# OpenAPI validation uses the complete, previously validated Python dependency set.
+COPY api/requirements.txt /tmp/openapi-requirements.txt
+RUN python3 -m venv /opt/openapi && \
+    /opt/openapi/bin/pip install --require-hashes --no-cache-dir --no-deps -r /tmp/openapi-requirements.txt && \
+    /opt/openapi/bin/pip check && \
+    rm /tmp/openapi-requirements.txt
+ENV PATH="/opt/openapi/bin:${PATH}"
+CMD ["/bin/bash"]
+
+# go-swagger
+FROM api-native AS api-swagger
+WORKDIR /tmp/swagger
+ARG TARGETPLATFORM
+RUN --mount=type=bind,source=tools/swagger,target=/tmp/swagger,ro \
+    --mount=type=cache,target=/root/.cache/go-build,id=swagger-build-$TARGETPLATFORM \
+    --mount=type=cache,target=/go/pkg/mod \
+    go mod download && go mod verify && \
+    CGO_ENABLED=0 go build -mod=readonly -o /go/bin/swagger github.com/go-swagger/go-swagger/cmd/swagger && \
+    /go/bin/swagger version
+
+# dev is a dev-environment to work with the api module.
+FROM api-native AS api-dev
+COPY --from=api-swagger /go/bin/swagger /usr/local/bin/swagger
+WORKDIR /go/src/github.com/moby/moby/api
+COPY api/scripts/swagger-spec/go.mod api/scripts/swagger-spec/go.sum ./scripts/swagger-spec/
+RUN cd scripts/swagger-spec && go mod download && go mod verify
+
+# Security analysis, isolated from the engine build.
+FROM go-alpine AS govulncheck-native
+WORKDIR /usr/src/moby
+RUN apk add --no-cache jq=1.8.2-r0 moreutils=0.70-r1
+RUN --mount=type=bind,source=tools/govulncheck,target=/tmp/govulncheck,ro \
+    --mount=type=cache,target=/root/.cache \
+    --mount=type=cache,target=/go/pkg/mod \
+    cd /tmp/govulncheck && \
+    go mod download && go mod verify && \
+    go build -mod=readonly -o /go/bin/govulncheck golang.org/x/vuln/cmd/govulncheck
+
+FROM govulncheck-native AS govulncheck-run
+ARG FORMAT=text
+RUN --mount=type=bind,target=.,rw <<EOT
+  set -ex
+  mkdir /out
+  rc=0
+  govulncheck -format ${FORMAT} ./... > /out/govulncheck.out || rc=$?
+  cat /out/govulncheck.out
+  # Exit status 3 means vulnerabilities were found and reported in text mode.
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]
+EOT
+
+FROM scratch AS govulncheck-output
+COPY --from=govulncheck-run /out /
+
+# Generate the Windows event message resource only when explicitly requested.
+FROM base AS native-winresources
+ARG TARGETPLATFORM
+RUN apt-get update && xx-apt-get --no-install-recommends install -y binutils
+
+FROM native-winresources AS winresources-build
+WORKDIR /out
+RUN --mount=type=bind,source=cmd/dockerd/winresources,target=/winresources \
+    x86_64-w64-mingw32-windmc -v /winresources/event_messages.mc \
+    && mv MSG00001.bin event_messages.bin
+
+FROM scratch AS winresources
+COPY --from=winresources-build /out /
+
+
+# Shared signed base for the auxiliary Linux images.
+FROM debian:trixie-slim@sha256:c85a2732e97694ea77237c61304b3bb410e0e961dd6ee945997a06c788c545bb AS auxiliary-runtime
+COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
+COPY build/debian-apt.conf /etc/apt/apt.conf.d/99-moby-strict-update
+
+FROM auxiliary-runtime AS native-test-fixtures
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM native-test-fixtures AS nnp-test-build
+WORKDIR /src
+COPY contrib/nnp-test/nnp-test.c ./
+RUN mkdir -p /build && gcc -g -Wall -static nnp-test.c -o /build/nnp-test
+
+FROM auxiliary-runtime AS nnp-test
+COPY --from=nnp-test-build --chmod=4755 /build/nnp-test /usr/bin/nnp-test
+
+FROM native-test-fixtures AS syscall-test-build
+ARG TARGETARCH
+WORKDIR /src
+COPY contrib/syscall-test/*.c contrib/syscall-test/exit32.s ./
+RUN <<EOT
+  set -ex
+  mkdir /build
+  for test in userns ns acct setuid setgid socket raw; do
+      gcc -g -Wall -static "$test.c" -o "/build/$test-test"
+  done
+  if [ "$TARGETARCH" = amd64 ]; then
+      gcc -s -m32 -nostdlib exit32.s -o /build/exit32-test
+  fi
+EOT
+
+FROM auxiliary-runtime AS syscall-test
+COPY --from=syscall-test-build /build/ /usr/bin/
+
+# Resolve the shared root module once; each diagnostic tool compiles independently.
+FROM base AS network-tools-modules
+WORKDIR /usr/src/moby
+COPY go.mod go.sum ./
+COPY api/go.mod api/go.sum ./api/
+COPY client/go.mod client/go.sum ./client/
+RUN go mod download && go mod verify
+
+FROM network-tools-modules AS network-diagnostic-build
+ARG TARGETPLATFORM
+RUN --mount=type=bind,target=.,rw \
+    --mount=type=cache,target=/root/.cache/go-build,id=network-tools-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/diagnosticClient ./daemon/libnetwork/cmd/diagnostic
+  xx-verify --static /build/diagnosticClient
+EOT
+
+FROM network-tools-modules AS networkdb-test-build
+ARG TARGETPLATFORM
+RUN --mount=type=bind,target=.,rw \
+    --mount=type=cache,target=/root/.cache/go-build,id=network-tools-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/testMain ./daemon/libnetwork/cmd/networkdb-test
+  xx-verify --static /build/testMain
+EOT
+
+FROM network-tools-modules AS network-ssd-build
+ARG TARGETPLATFORM
+RUN --mount=type=bind,target=.,rw \
+    --mount=type=cache,target=/root/.cache/go-build,id=network-tools-$TARGETPLATFORM <<EOT
+  set -ex
+  go mod verify
+  CGO_ENABLED=0 xx-go build -mod=readonly -trimpath -o /build/ssd ./daemon/libnetwork/cmd/ssd
+  xx-verify --static /build/ssd
+EOT
+
+FROM auxiliary-runtime AS network-http-runtime
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM network-http-runtime AS network-diagnostic-client
+COPY --from=network-diagnostic-build /build/diagnosticClient /usr/local/bin/diagnosticClient
+ENTRYPOINT ["/usr/local/bin/diagnosticClient"]
+
+FROM dind AS network-diagnostic-dind
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+ENV DIND_CLIENT=true
+COPY daemon/libnetwork/cmd/diagnostic/daemon.json /etc/docker/daemon.json
+COPY --from=network-diagnostic-build /build/diagnosticClient /usr/local/bin/diagnosticClient
+
+FROM network-http-runtime AS networkdb-test
+WORKDIR /app
+COPY --from=networkdb-test-build /build/testMain /app/testMain
+ENTRYPOINT ["/app/testMain"]
+
+FROM auxiliary-runtime AS network-ssd
+RUN apt-get update && apt-get install -y --no-install-recommends iptables \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=network-ssd-build /build/ssd /usr/local/bin/ssd
+ENTRYPOINT ["/usr/local/bin/ssd"]
+
+FROM network-ssd AS network-support
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    util-linux iproute2 iputils-ping ipvsadm conntrack jq bash \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=dockercli /build/docker /usr/local/bin/docker
+COPY --chmod=0755 daemon/libnetwork/support/support.sh /usr/local/bin/network-support
+ENTRYPOINT ["/usr/local/bin/network-support"]
 
 # usage:
 # > make shell

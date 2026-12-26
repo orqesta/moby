@@ -1,16 +1,12 @@
-This directory holds scripts called by `make.sh` in the parent directory.
+This directory contains the integration-test and development-run operations
+invoked by `hack/make.sh`. Engine compilation and installation are not bundle
+operations. Build the engine with `cmd/engine-build` (directly in a native
+test environment or through the root Dockerfile and Bake).
 
-Each script is named after the bundle it creates.
-They should not be called directly - instead, pass it as argument to make.sh, for example:
-
-```
-./hack/make.sh binary ubuntu
-
-# Or to run all default bundles:
-./hack/make.sh
+```bash
+go run -mod=readonly ./cmd/engine-build -compiler go -mode dynamic -out bundles/engine
+./hack/make.sh test-integration test-docker-py
 ```
 
-To add a bundle:
-
-* Create a shell-compatible file here
-* Add it to $DEFAULT_BUNDLES in make.sh
+Test reports remain in their corresponding `bundles/` directories. The test
+driver does not remove the engine output directory.

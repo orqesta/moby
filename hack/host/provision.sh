@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 
 # Provision a dedicated host for integration tests. Run as root.
-# RHEL-compatible and SUSE-compatible hosts are supported.
+# AlmaLinux 8.10 and openSUSE Tumbleweed are the supported test fixtures.
 set -eux -o pipefail
+
+. /etc/os-release
+printf 'Guest: %s %s\n' "$ID" "$VERSION_ID"
+uname -r
 
 packages=(
 	gcc pkgconf-pkg-config systemd-devel
@@ -10,16 +14,33 @@ packages=(
 	fuse-overlayfs slirp4netns
 )
 
-if command -v dnf > /dev/null 2>&1; then
+case "$ID" in
+almalinux)
+	[[ "$VERSION_ID" == 8.10 ]]
 	packages+=(git iproute procps-ng shadow-utils nmap-ncat)
-	dnf -q -y install "${packages[@]}"
-elif command -v zypper > /dev/null 2>&1; then
+	dnf -q -y --disablerepo='*' --enablerepo=baseos,appstream,extras \
+		--setopt=baseos.gpgcheck=1 --setopt=appstream.gpgcheck=1 --setopt=extras.gpgcheck=1 \
+		install "${packages[@]}"
+	;;
+opensuse-tumbleweed)
+	[[ "$VERSION_ID" =~ ^[0-9]{8}$ ]]
 	packages+=(git-core iproute2 procps shadow netcat-openbsd)
-	zypper -q --non-interactive install --no-recommends "${packages[@]}"
-else
-	echo "Unsupported distribution: neither dnf nor zypper was found" >&2
+	# The rolling compatibility lane uses the signed distribution repository.
+	# Use one official mirror to avoid inconsistent redirected metadata.
+	zypper --non-interactive modifyrepo --disable --all
+	zypper --non-interactive addrepo --no-refresh \
+		https://ftp.gwdg.de/pub/opensuse/tumbleweed/repo/oss/ moby-test-oss
+	zypper --non-interactive refresh moby-test-oss
+	zypper --non-interactive --no-refresh install --no-recommends --repo moby-test-oss "${packages[@]}"
+	;;
+*)
+	echo "Unsupported test distribution: $ID" >&2
 	exit 1
-fi
+	;;
+esac
+
+# Capture the actual fixture package graph in the workflow log, not in source.
+rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | LC_ALL=C sort
 
 # The integration test helpers use this account for rootless daemons.
 # Lima reserves a large subordinate ID range for its login user.

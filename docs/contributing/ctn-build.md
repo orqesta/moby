@@ -9,7 +9,7 @@ and cross-compile the binaries.
 
 ```shell
 # build binaries for the current host platform
-# output to ./bundles/binary-daemon by default
+# output to ./bundles/binary by default
 docker buildx bake
 # or
 docker buildx bake binary
@@ -19,7 +19,7 @@ docker buildx bake binary
 DESTDIR=./bin docker buildx bake
 
 # build dynamically linked binaries
-# output to ./bundles/dynbinary-daemon by default
+# output to ./bundles/dynbinary by default
 DOCKER_STATIC=0 docker buildx bake
 # or
 docker buildx bake dynbinary
@@ -35,6 +35,9 @@ docker buildx bake all
 
 # build "complete" binaries for all supported platforms
 docker buildx bake all-cross
+
+# compile Windows engine, client and test artifacts from the same Dockerfile
+DESTDIR=./out docker buildx bake windows-test-binaries
 
 # build non-runnable image wrapping "complete" binaries
 # useful for use with undock and sharing via a registry

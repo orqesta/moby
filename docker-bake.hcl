@@ -141,6 +141,42 @@ target "all-cross" {
   inherits = ["all", "_platforms"]
 }
 
+# The single Dockerfile cross-compiles Windows test artifacts on a Linux builder.
+target "windows-test-binaries" {
+  inherits = ["_common"]
+  target = "windows-test-binaries"
+  platforms = ["windows/amd64"]
+  args = {
+    DOCKER_STATIC = "1"
+  }
+  output = [bindir("windows-test-binaries")]
+}
+
+target "windows-buildkit-binaries" {
+  inherits = ["windows-test-binaries"]
+  target = "windows-buildkit-binaries"
+  output = [bindir("windows-buildkit-binaries")]
+}
+
+# Reporting and test discovery run on Linux CI hosts, including the Windows workflow.
+target "ci-tools-amd64" {
+  target = "ci-tools"
+  platforms = ["linux/amd64"]
+  output = [bindir("ci-tools-amd64")]
+}
+
+target "ci-tools-arm64" {
+  target = "ci-tools"
+  platforms = ["linux/arm64"]
+  output = [bindir("ci-tools-arm64")]
+}
+
+target "winresources" {
+  target = "winresources"
+  platforms = ["windows/amd64"]
+  output = [bindir("winresources")]
+}
+
 # Export the pinned tools and fixtures for integration tests on a Linux host.
 target "test-integration-deps" {
   inherits = ["_common"]
@@ -218,11 +254,60 @@ variable "GOVULNCHECK_FORMAT" {
 
 target "govulncheck" {
   inherits = ["_common"]
-  dockerfile = "./hack/dockerfiles/govulncheck.Dockerfile"
-  target = "output"
+  target = "govulncheck-output"
   args = {
     FORMAT = GOVULNCHECK_FORMAT
   }
-  no-cache-filter = ["run"]
+  no-cache-filter = ["govulncheck-run"]
   output = ["${DESTDIR}"]
+}
+
+# Auxiliary Linux images share the root Dockerfile and pinned native base.
+target "nnp-test" {
+  inherits = ["_common"]
+  target = "nnp-test"
+  tags = ["orqesta/nnp-test:local"]
+  output = ["type=docker"]
+}
+
+target "syscall-test" {
+  inherits = ["_common"]
+  target = "syscall-test"
+  tags = ["orqesta/syscall-test:local"]
+  output = ["type=docker"]
+}
+
+target "network-diagnostic-client" {
+  inherits = ["_common"]
+  target = "network-diagnostic-client"
+  tags = ["orqesta/network-diagnostic-client:local"]
+  output = ["type=docker"]
+}
+
+target "network-diagnostic-dind" {
+  inherits = ["_common"]
+  target = "network-diagnostic-dind"
+  tags = ["orqesta/network-diagnostic-dind:local"]
+  output = ["type=docker"]
+}
+
+target "networkdb-test" {
+  inherits = ["_common"]
+  target = "networkdb-test"
+  tags = ["orqesta/networkdb-test:local"]
+  output = ["type=docker"]
+}
+
+target "network-ssd" {
+  inherits = ["_common"]
+  target = "network-ssd"
+  tags = ["orqesta/network-ssd:local"]
+  output = ["type=docker"]
+}
+
+target "network-support" {
+  inherits = ["_common"]
+  target = "network-support"
+  tags = ["orqesta/network-support:local"]
+  output = ["type=docker"]
 }

@@ -1,0 +1,12 @@
+# Exact image from Lima v2.2.0, without its latest-image fallback.
+minimumLimaVersion: 2.0.0
+base: template:_default/mounts
+images:
+  - location: https://repo.almalinux.org/almalinux/8.10/cloud/x86_64/images/AlmaLinux-8-GenericCloud-8.10-20260518.x86_64.qcow2
+    arch: x86_64
+    digest: sha256:9e6e3f98b809bca9bc89d8ac3c7fbb7d5aed76e34b7339233138319adb7f0343
+mountTypesUnsupported: [9p]
+vmOpts:
+  qemu:
+    cpuType:
+      x86_64: Haswell-v4

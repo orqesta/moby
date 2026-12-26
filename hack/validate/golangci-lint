@@ -15,8 +15,9 @@ if pkg-config 'libsystemd' 2> /dev/null; then
 	DOCKER_BUILDTAGS+=" journald"
 fi
 
-# Note: exclude github.com/docker/docker/man as it contains no Go code.
-mods=($(find "${REPODIR}" -name "go.mod" -type f -exec dirname {} \; | grep -v "/man" | sort -u))
+# Lint first-party source modules. The man and tools modules contain only
+# dependency manifests and are checked by the module integrity workflow.
+mods=("${REPODIR}" "${REPODIR}/api" "${REPODIR}/api/scripts/swagger-spec" "${REPODIR}/client")
 for mod in "${mods[@]}"; do
 	pushd "${mod}" > /dev/null
 	echo -e "\n\033[0;36mINFO\033[0m Start validation for module '${mod}' with golang-ci-lint"

@@ -1,1 +1,5 @@
-Usage: docker run --rm -v /var/run:/var/run --network host --privileged dockereng/network-diagnostic:support.sh
+Build from the repository root with docker buildx bake network-support.
+
+Usage: docker run --rm -v /var/run:/var/run --network host --privileged orqesta/network-support:local
+
+Pass -s to also check IPVS service load-balancer programming. The image executes its checked-in support script directly; it does not fetch another version at runtime.

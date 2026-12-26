@@ -6,7 +6,6 @@
 // * A Windows manifest declaring Windows version support
 // * Events message table
 //
-// The resource object files are generated when building with go-winres
-// in hack/make/.go-autogen. This occurs automatically when you cross build
-// against Windows OS.
+// The resource description is generated from resource-config.json and build
+// metadata. The Windows build uses go-winres to produce the resource object.
 package winresources

@@ -18,36 +18,22 @@ Generates AUTHORS; a file with all the names and corresponding emails of
 individual contributors. AUTHORS can be found in the home directory of
 this repository.
 
-## Make
+## Build and test
 
-There are two make files, each with different extensions. Neither are supposed
-to be called directly; only invoke `make`. Both scripts run inside a Docker
-container.
+The root Dockerfile and Bake define build targets. `cmd/engine-build` owns the
+shared native and cross-compilation policy. `hack/make.sh` only dispatches
+integration suites and development daemon sessions. It does not build or
+install the engine. `hack/make.ps1` runs native Windows tests and validations.
 
-### make.ps1
+Inside the development image, run integration tests with:
 
-- The Windows native build script that uses PowerShell semantics; it is limited
-unlike `hack\make.sh` since it does not provide support for the full set of
-operations provided by the Linux counterpart, `make.sh`. However, `make.ps1`
-does provide support for local Windows development and Windows to Windows CI.
-More information is found within `make.ps1` by the author, @jhowardmsft
+```bash
+go run -mod=readonly ./cmd/engine-build -compiler go -mode dynamic -out bundles/engine
+hack/make.sh test-integration test-docker-py
+```
 
-### make.sh
-
-- Referenced via `make test` when running tests on a local machine,
-or directly referenced when running tests inside a Docker development container.  
-- When running on a local machine, `make test` to run all tests found in
-`test`, `test-unit`, `test-integration`, and `test-docker-py` on
-your local machine. The default timeout is set in `make.sh` to 60 minutes
-(`${TIMEOUT:=60m}`), since it currently takes up to an hour to run
-all of the tests.
-- When running inside a Docker development container, `hack/make.sh` does
-not have a single target that runs all the tests. You need to provide a
-single command line with multiple targets that performs the same thing.
-An example referenced from [Run targets inside a development container](/docs/contributing/test.md#run-targets-inside-a-development-container): `root@5f8630b873fe:/go/src/github.com/moby/moby# hack/make.sh dynbinary binary test-unit test-integration test-docker-py`
-- For more information related to testing outside the scope of this README,
-refer to
-[Run tests and test documentation](/docs/contributing/test.md)
+Run unit tests with `hack/test/unit`. See [testing documentation](/docs/contributing/test.md)
+for the complete test workflow.
 
 ## Go dependencies
 
