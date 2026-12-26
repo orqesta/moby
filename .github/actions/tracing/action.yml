@@ -23,7 +23,7 @@ runs:
         mkdir -p /tmp/reports
         chmod 777 /tmp/reports
         docker run -d --net=host --name otelcol \
-          -v "./otelcol-ci-config.yml:/etc/otelcol-contrib/config.yaml" \
+          -v "./build/config/otelcol.yaml:/etc/otelcol-contrib/config.yaml" \
           -v "/tmp/reports:/data" \
           otel/opentelemetry-collector-contrib:0.144.0@sha256:213886eb6407af91b87fa47551c3632be1a6419ff3a5114ef1e6fc364628496f \
             --config file:/etc/otelcol-contrib/config.yaml \
@@ -47,7 +47,7 @@ runs:
           $installer = Start-Process "msiexec" -ArgumentList "/i",
             "`"$msi`"",
             "/qn", "/l*v", "$(Join-Path (Get-Location) "bundles/otelcol-install.log")",
-            "COLLECTOR_SVC_ARGS=`"--config=`"`"file:$(Join-Path (Get-Location) "otelcol-ci-config.yml")`"`" --config=`"`"yaml:exporters::file::path: $(Join-Path (Get-Location) "bundles/otel-trace.jsonl")`"`"`"" `
+            "COLLECTOR_SVC_ARGS=`"--config=`"`"file:$(Join-Path (Get-Location) "build/config/otelcol.yaml")`"`" --config=`"`"yaml:exporters::file::path: $(Join-Path (Get-Location) "bundles/otel-trace.jsonl")`"`"`"" `
             -NoNewWindow -Wait -PassThru
           if ($installer.ExitCode -ne 0) { throw "OpenTelemetry Collector installation failed: $($installer.ExitCode)" }
         } finally {

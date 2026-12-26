@@ -28,7 +28,7 @@ const windowsCI = new Set([
 const sharedCI = new Set([
   '.github/actions/tracing/action.yml',
   '.github/actions/ci-tools/action.yml',
-  'otelcol-ci-config.yml',
+  'build/config/otelcol.yaml',
 ]);
 const documentation = path => /^docs\/.+\.(md|png)$/.test(path);
 const full = () => ({ ci: true, windows: true, bin_image: true });

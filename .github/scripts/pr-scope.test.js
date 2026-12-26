@@ -9,7 +9,7 @@ const cases = [
   ['documentation', changed('docs/orqesta-integration.md'), { ci: false, windows: false, bin_image: false }],
   ['Linux CI', changed('.github/workflows/ci.yml', 'hack/validate/go-modules'), { ci: true, windows: false, bin_image: false }],
   ['Windows CI', changed('.github/workflows/windows.yml'), { ci: true, windows: true, bin_image: false }],
-  ['shared tracing', changed('.github/actions/tracing/action.yml', 'otelcol-ci-config.yml'), { ci: true, windows: true, bin_image: false }],
+  ['shared tracing', changed('.github/actions/tracing/action.yml', 'build/config/otelcol.yaml'), { ci: true, windows: true, bin_image: false }],
   ['shared CI tools', changed('.github/actions/ci-tools/action.yml'), { ci: true, windows: true, bin_image: false }],
   ['metadata', changed('.github/workflows/validate-pr.yml'), { ci: true, windows: false, bin_image: false }],
   ['root manifest', changed('go.mod'), all],

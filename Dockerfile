@@ -494,7 +494,7 @@ COPY --link --from=shfmt         /build/ /usr/local/bin/
 COPY --link --from=runc-build          /build/ /usr/local/bin/
 COPY --link --from=containerd    /build/ /usr/local/bin/
 COPY --link --from=rootlesskit-build   /build/ /usr/local/bin/
-COPY --link hack/dockerfile/etc/docker/  /etc/docker/
+COPY --link build/config/daemon.json /etc/docker/daemon.json
 COPY --link --from=buildx        /buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --link --from=compose       /docker-compose /usr/libexec/docker/cli-plugins/docker-compose
 
@@ -523,6 +523,8 @@ RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
             dbus-user-session \
             systemd \
             systemd-sysv
+# Delegate cgroup controllers for rootless integration with systemd.
+COPY --link build/config/systemd/user@.service.d/delegate.conf /etc/systemd/system/user@.service.d/delegate.conf
 ENTRYPOINT ["hack/dind-systemd"]
 
 FROM dev-systemd-${SYSTEMD} AS dev-firewalld-false
@@ -532,6 +534,9 @@ RUN --mount=type=cache,sharing=locked,id=moby-dev-aptlib,target=/var/lib/apt \
     --mount=type=cache,sharing=locked,id=moby-dev-aptcache,target=/var/cache/apt \
         apt-get update && apt-get install -y --no-install-recommends \
             firewalld
+# Static configuration is provisioned at build time and activated only
+# when the existing runtime FIREWALLD setting requests it.
+COPY --link build/config/firewalld/ /usr/share/moby/firewalld/
 
 FROM dev-firewalld-${FIREWALLD} AS dev-base
 RUN groupadd -r docker
