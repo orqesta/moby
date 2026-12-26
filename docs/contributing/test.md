@@ -199,7 +199,7 @@ BuildKit creates the parent `bundles/` directory with mode `0700` when it does
 not exist. Make it accessible before copying the checkout so rootless daemons
 and remapped container users can traverse the binary and data directories.
 
-Build this target for the same architecture as the guest. Copy the contents of
+Build this target for the same architecture as the guest. The output includes the digest-locked `docker-frozen-images/images.tar` archive; the tests do not pull missing fixtures at runtime. Copy the contents of
 `bundles/test-integration-deps/` into the guest's root directory, preserving the
 ownership and permissions of existing guest directories. For example, with Lima:
 
@@ -276,7 +276,7 @@ run a Bash terminal on Windows.
     $ export DOCKER_TEST_HOST=tcp://213.124.23.200:2376
     ```
 
-5.  Run tests against the configured remote daemon (no local daemon build is needed):
+5.  Prepare the frozen fixtures for the remote Linux daemon's architecture with `docker buildx bake test-integration-deps` on a Linux build host and load `bundles/test-integration-deps/docker-frozen-images/images.tar` into that daemon before running tests. Then run the tests (no local daemon build is needed):
 
     ```bash
     $ hack/make.sh test-integration

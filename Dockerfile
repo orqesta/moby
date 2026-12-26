@@ -98,33 +98,22 @@ RUN --mount=type=bind,source=tools/registry,target=/usr/src/moby-tool,ro \
   xx-verify --static /build/registry
 EOT
 
-# frozen-images
-# See also frozenImages in "testutil/environment/protect.go" (which needs to
-# be updated when adding images to this list)
-FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS frozen-images
-# Bootstrap HTTPS trust from the pinned toolchain image before using Snapshot.
-COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
-COPY build/debian-trixie.sources /etc/apt/sources.list.d/debian.sources
-COPY build/debian-apt.conf /etc/apt/apt.conf.d/99-moby-strict-update
-RUN --mount=type=cache,sharing=locked,id=moby-frozen-images-aptlib,target=/var/lib/apt \
-    --mount=type=cache,sharing=locked,id=moby-frozen-images-aptcache,target=/var/cache/apt \
-       apt-get update && apt-get install -y --no-install-recommends \
-           ca-certificates \
-           curl \
-           jq
-# Get useful and necessary Hub images so we can "docker load" locally instead of pulling
-COPY contrib/download-frozen-image-v2.sh /
+# Frozen integration-test images are acquired and verified during the build.
+FROM base AS frozen-images
+WORKDIR /usr/src/moby
 ARG TARGETARCH
 ARG TARGETVARIANT
-RUN /download-frozen-image-v2.sh /build \
-        busybox:latest@sha256:95cf004f559831017cdf4628aaf1bb30133677be8702a8c5f2994629f637a209 \
-        busybox:glibc@sha256:1f81263701cddf6402afe9f33fca0266d9fff379e59b1748f33d3072da71ee85 \
-        debian:trixie-slim@sha256:c85a2732e97694ea77237c61304b3bb410e0e961dd6ee945997a06c788c545bb \
-        hello-world:latest@sha256:d58e752213a51785838f9eed2b7a498ffa1cb3aa7f946dda11af39286c3db9a9 \
-        arm32v7/hello-world:latest@sha256:50b8560ad574c779908da71f7ce370c0a2471c098d44d1c8f6b513c5a55eeeb1 \
-        hello-world:amd64@sha256:90659bf80b44ce6be8234e6ff90a1ac34acbeb826903b02cfa0da11c82cbc042 \
-        hello-world:arm64@sha256:963612c5503f3f1674f315c67089dee577d8cc6afc18565e0b4183ae355fb343
+RUN --mount=type=bind,target=.,ro \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build <<EOT
+  set -e
+  go mod download
+  go mod verify
+  CGO_ENABLED=0 go run -mod=readonly ./cmd/frozen-images \
+      -lock build/frozen-images.lock \
+      -platform "linux/$TARGETARCH${TARGETVARIANT:+/$TARGETVARIANT}" \
+      -output /build/images.tar
+EOT
 
 # delve
 FROM base AS delve-supported
