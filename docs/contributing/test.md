@@ -219,6 +219,7 @@ Run them from the build host:
 ```bash
 lima sudo bash < hack/host/load-kernel-modules.sh
 lima sudo bash < hack/host/provision.sh
+lima sudo systemctl daemon-reload
 ```
 
 Copy the source checkout into a writable directory in the guest. Then, from the

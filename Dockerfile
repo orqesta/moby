@@ -724,6 +724,7 @@ COPY --link --from=dockercli     /build/ /usr/local/bin/
 COPY --link --from=gotestsum     /build/ /usr/local/bin/
 COPY --link --from=registry      /build/ /usr/local/bin/
 COPY --link --from=frozen-images /build/ /docker-frozen-images/
+COPY --link build/config/systemd/user@.service.d/delegate.conf /etc/systemd/system/user@.service.d/delegate.conf
 
 # smoke tests
 # usage:

@@ -112,6 +112,7 @@ jobs:
           test -s "$archive"
           # Preserve guest directory metadata and install the dependencies as root.
           lima sudo tar -C / -x --no-same-owner --no-overwrite-dir < "$archive"
+          lima sudo systemctl daemon-reload
           rm -- "$archive"
       -
         name: Copy the current directory

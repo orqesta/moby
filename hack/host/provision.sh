@@ -47,9 +47,3 @@ rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | LC_ALL=C sort
 useradd --create-home \
 	--key SUB_UID_MAX=2147483647 --key SUB_GID_MAX=2147483647 \
 	unprivilegeduser
-mkdir -p /etc/systemd/system/user@.service.d
-cat << EOF > /etc/systemd/system/user@.service.d/delegate.conf
-[Service]
-Delegate=cpu cpuset io memory pids
-EOF
-systemctl daemon-reload
